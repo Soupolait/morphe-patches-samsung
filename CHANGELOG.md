@@ -1,3 +1,9 @@
+## [1.1.0](https://github.com/Soupolait/morphe-patches-samsung/compare/v1.0.0...v1.1.0) (2026-12-30)
+
+### ✨ New Features
+
+* add patch settings submenu and preserve account sync ([508a496](https://github.com/Soupolait/morphe-patches-samsung/commit/508a4965ddfd19d133f66ee038278bf2ae6f31e9))
+
 ## 1.0.0 (2026-12-30)
 
 ### ⚠ BREAKING CHANGES
