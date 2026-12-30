@@ -1,35 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a patched Samsung Health APK: did the Morphe stubs actually land?
-
-Single-loop stage 4: runs against the *patched* APK produced by
-morphe-desktop CLI (or Morphe Manager on-device) and confirms, on the dex
-level:
-
-  1. Every fingerprint method has a stub body. Hard fingerprints must exist;
-     optional ones are checked only when this Health version has them.
-  2. No Samsung Account provider fetch is left alive: the 7.x
-     SamsungAccountDataSourceImpl coroutine must be a null stub (6.x is covered
-     by the getSamsungAccountId fingerprint).
-  3. No const-string in the patched dex still references com.osp.app.signin
-     (all replaced with com.notsamsung.dummy — the login bypass landed).
-  4. The Discover+ promotion display path is stubbed, or the package is absent.
-  5. The Samsung Analytics collector host is null-routed to *.invalid and the
-     eligible DiagMon writers start with a prepended return-void (or their
-     anchors are absent).
-  6. Every sharing-gate method's device-maker check reads Samsung (or the
-     sharing log-line anchor is absent).
-  7. The browser sign-in's redirect receiver brings the waiting sign-in
-     screen back to the front after handing it the result (or the build has
-     no browser sign-in hand-off).
-
-A stock method whose body already has a stub shape counts as stubbed — this
-check cannot tell it from a landed stub.
-
-Exit 0 = all checks green; exit 1 = a stub did not land.
-
-Usage:
-    python3 scripts/verify_patched.py --original <stock.apk> --patched <patched.apk> [--json-out <path>]
-"""
+"""Statically verify the runtime-guarded Samsung Health patches in a patched APK."""
 
 from __future__ import annotations
 
@@ -37,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -52,7 +23,7 @@ from preflight_fingerprints import (  # noqa: E402
     make_console_safe,
     mark_optional,
     method_references,
-    method_strings,
+    method_strings as _method_strings_uncached,
     parse_descriptor,
     parse_fingerprints,
     registers,
@@ -64,69 +35,119 @@ SIGNIN = "com.osp.app.signin"
 DUMMY = "com.notsamsung.dummy"
 ACCOUNT_SOURCE = "SamsungAccountDataSourceImpl"
 PROMOTION_TAG = "SHEALTH#PromotionDiscoverCardViewModel"
-# Kotlin writes `const/4 v0, 0x0` followed by one of these two returns.
-RETURN_SHAPES = {"return": "return-zero", "return-object": "return-null"}
-# DiagnosticsPatch.kt anchors.
-ATLAS_HOST = "di.atlas.samsung.com"
-DEAD_SUFFIX = ".invalid"
+RUNTIME_CLASS = "Lapp/bigyank/extension/shealth/MorpheRuntime;"
+SETTINGS_CLASS = "Lapp/bigyank/extension/shealth/MorpheSettings;"
 DIAGMON_AUTHORITY = "com.sec.android.log.diagmonagent"
-# HealthSharingPatch.kt anchors.
 SHARE_LOG = "isHealthSharingAvailable: Not Samsung Device"
 BUILD_MANUFACTURER = "Landroid/os/Build;->MANUFACTURER"
-# SignInReturnPatch.kt: the block it injects after the redirect receiver's
-# callback dispatch — (opcode, text the rendering must contain). androguard
-# separates parameters with ", ".
-RETURN_FLAGS = 0x64000000  # FLAG_ACTIVITY_CLEAR_TOP | FLAG_ACTIVITY_SINGLE_TOP
+UEP_TAG = "SHEALTH#UepAnalyticsServer"
+SYNC_TELEMETRY_WORKER = "Lcom/samsung/android/service/health/server/stats/worker/SyncTelemetryWorker;"
+FIREBASE_ANALYTICS = "Lcom/google/firebase/messaging/MessagingAnalytics;"
+BWELL_TELEMETRY = "Lcom/bwell/core/network/telemetry/a;"
+ATLAS_API = "Lcom/samsung/context/sdk/samsunganalytics/internal/connection/API;"
+DISCOVER_VIEW = "Lcom/samsung/android/app/shealth/home/promotion/discoverplus/PromotionDiscoverCardView;"
+CALM_VIEW = "Lcom/samsung/android/app/shealth/tracker/mindfulness/main/views/MoodCalmSubscriptionCard;"
+COUPON_VIEW = "Lcom/samsung/android/app/shealth/tracker/medication/ui/widget/MedicationCouponCardView;"
+SECOND_WEB_VIEW = "Lcom/samsung/android/app/shealth/home/promotion/HomeSecondWebViewActivity;"
+SIMPLE_WEB_VIEW = "Lcom/samsung/android/app/shealth/home/content/HomeSimpleWebViewActivity;"
+RETURN_FLAGS = 0x64000000
+RUNTIME_KEYS = [
+    "isKnoxBypassEnabled",
+    "isAccountBypassEnabled",
+    "isPromotionBlockingEnabled",
+    "isDiagnosticsBlockingEnabled",
+    "isHealthSharingEnabled",
+    "isSignInReturnEnabled",
+    "isHealthAnalyticsBlockingEnabled",
+    "isFirebaseAnalyticsBlockingEnabled",
+    "isOpenTelemetryBlockingEnabled",
+]
 REFRONT_BLOCK = [
-    ("instance-of", None),  # the function's base class, which declares the accessor
+    ("invoke-static", "MorpheRuntime;->isSignInReturnEnabled()Z"),
+    ("move-result", None),
     ("if-eqz", None),
-    ("invoke-virtual", "()Ljava/lang/Object;"),  # the accessor for the bound sign-in screen
+    ("instance-of", None),
+    ("if-eqz", None),
+    ("invoke-virtual", "()Ljava/lang/Object;"),
     ("move-result-object", None),
     ("instance-of", SIGNIN_ACTIVITY),
     ("if-eqz", None),
     ("new-instance", "Landroid/content/Intent;"),
     ("const-class", SIGNIN_ACTIVITY),
-    ("invoke-direct", f"Landroid/content/Intent;-><init>(Landroid/content/Context; Ljava/lang/Class;)V"),
+    ("invoke-direct", "Landroid/content/Intent;-><init>(Landroid/content/Context; Ljava/lang/Class;)V"),
     ("const/high16", None),
     ("invoke-virtual", "Landroid/content/Intent;->addFlags(I)"),
     ("invoke-virtual", "Landroid/app/Activity;->startActivity(Landroid/content/Intent;)V"),
-    ("invoke-virtual", "->finish()V"),  # the block's own finish — the stock one follows
+    ("invoke-virtual", "->finish()V"),
     ("return-void", None),
+    ("nop", None),
 ]
-FINISH = ("invoke-virtual", "->finish()V")
-RETURN = ("return-void", None)
+
+_STRING_CACHE: dict[int, set[str]] = {}
+_CALL_COUNTS: Counter = Counter()
 
 
-def instructions_of(meth: DexMethod) -> list:
-    return list(meth.method_ref.get_instructions()) if meth.method_ref else []
+def _clear_instruction_cache(meth: DexMethod) -> None:
+    if meth.method_ref is None:
+        return
+    code = meth.method_ref.get_code()
+    if code is not None:
+        code.get_bc().cached_instructions = None
 
 
-def stub_shape(meth: DexMethod) -> str | None:
-    """The early-return shape the patches write, or None for any other body.
+def prepare_index(index: dict) -> None:
+    _STRING_CACHE.clear()
+    _CALL_COUNTS.clear()
+    for methods in index.values():
+        for meth in methods:
+            ins_list = instructions_of(meth)
+            _STRING_CACHE[id(meth)] = {
+                ins.get_output() or ""
+                for ins in ins_list
+                if ins.get_name() in ("const-string", "const-string/jumbo")
+            }
+            for ins in ins_list:
+                if not ins.get_name().startswith("invoke-"):
+                    continue
+                out = ins.get_output() or ""
+                for class_name in (RUNTIME_CLASS, SETTINGS_CLASS):
+                    marker = f"{class_name}->"
+                    if marker in out:
+                        method_name = out.split(marker, 1)[1].split("(", 1)[0]
+                        _CALL_COUNTS[(class_name, method_name)] += 1
+            _clear_instruction_cache(meth)
 
-    Patcher 2.9 stubs *prepend* a zero (`const/4 v0, 0` for booleans and null,
-    `const v0, 0` for ints) + a return at index 0 and keep the original body as
-    dead code; bundles built for patcher 1.x wiped the body, leaving exactly
-    that pair. Both are accepted — a method that starts with the pair behaves
-    like the stub whatever follows it.
-    """
-    ins = instructions_of(meth)
-    if ins and ins[0].get_name() == "return-void":
-        return "return-void"
-    # `const/4` for booleans and null, plain `const` for the int-valued gates
-    if (
-        len(ins) >= 2
-        and ins[0].get_name() in ("const/4", "const", "const/16")
-        and ins[1].get_name() in RETURN_SHAPES
-    ):
-        # androguard prints the literal as "0" (decimal) or "0x0" depending on version
-        if (ins[0].get_output() or "").split(",")[-1].strip() in ("0", "0x0"):
-            return RETURN_SHAPES[ins[1].get_name()]
-    return None
+
+def method_strings(meth: DexMethod) -> set[str]:
+    cached = _STRING_CACHE.get(id(meth))
+    return cached if cached is not None else _method_strings_uncached(meth)
+
+
+def instructions_of(meth: DexMethod | None) -> list:
+    return list(meth.method_ref.get_instructions()) if meth is not None and meth.method_ref else []
+
+
+def string_value(ins) -> str | None:
+    out = ins.get_output() or ""
+    start, end = out.find('"'), out.rfind('"')
+    return out[start + 1 : end] if start >= 0 and end > start else None
+
+
+def const_string_hits(index: dict, needle: str) -> int:
+    if _STRING_CACHE:
+        return sum(
+            any(needle in value for value in method_strings(m))
+            for methods in index.values()
+            for m in methods
+        )
+    return sum(
+        any(i.get_name().startswith("const-string") and needle in (i.get_output() or "") for i in instructions_of(m))
+        for methods in index.values()
+        for m in methods
+    )
 
 
 def find_fingerprint(index: dict, fp: Fingerprint) -> DexMethod | None:
-    """The method a fingerprint resolves to in this dex, or None when absent."""
     return next(
         (
             m
@@ -137,31 +158,99 @@ def find_fingerprint(index: dict, fp: Fingerprint) -> DexMethod | None:
     )
 
 
-def const_string_hits(index: dict, needle: str) -> int:
-    """Number of methods holding a const-string that contains `needle`."""
-    return sum(
-        any(i.get_name().startswith("const-string") and needle in (i.get_output() or "") for i in instructions_of(m))
-        for methods in index.values()
-        for m in methods
+def _literal(out: str) -> int | None:
+    token = out.split(",")[-1].strip()
+    try:
+        return int(token, 16) if token.lower().startswith(("0x", "-0x")) else int(token)
+    except ValueError:
+        return None
+
+
+def _return_shape_at(ins: list, start: int) -> str | None:
+    if start >= len(ins):
+        return None
+    name = ins[start].get_name()
+    if name == "return-void":
+        return "return-void"
+    if start + 1 < len(ins) and name in ("const/4", "const", "const/16"):
+        following = ins[start + 1].get_name()
+        if following in ("return", "return-object") and _literal(ins[start].get_output() or "") == 0:
+            return "return-zero" if following == "return" else "return-null"
+    if start + 1 < len(ins) and ins[start + 1].get_name() == "return-object":
+        if name == "sget-object":
+            return "return-field"
+        if name.startswith("const-string"):
+            return "return-string"
+    if (
+        start + 2 < len(ins)
+        and name.startswith("invoke-static")
+        and ins[start + 1].get_name() == "move-result-object"
+        and ins[start + 2].get_name() == "return-object"
+    ):
+        return "return-runtime-string"
+    return None
+
+
+def stub_shape(meth: DexMethod) -> str | None:
+    return _return_shape_at(instructions_of(meth), 0)
+
+
+def runtime_stub_shape(meth: DexMethod, method_name: str | None = None, start: int = 0) -> str | None:
+    ins = instructions_of(meth)
+    if start + 3 >= len(ins) or not ins[start].get_name().startswith("invoke-static"):
+        return None
+    call = ins[start].get_output() or ""
+    if RUNTIME_CLASS not in call or (method_name and f"->{method_name}(" not in call):
+        return None
+    if ins[start + 1].get_name() != "move-result" or ins[start + 2].get_name() != "if-eqz":
+        return None
+    return _return_shape_at(ins, start + 3)
+
+
+def find_runtime_stub(meth: DexMethod, method_name: str) -> str | None:
+    for start in range(len(instructions_of(meth))):
+        shape = runtime_stub_shape(meth, method_name, start)
+        if shape:
+            return shape
+    return None
+
+
+def activity_finish_guard(meth: DexMethod, method_name: str = "isPromotionBlockingEnabled") -> bool:
+    ins_list = instructions_of(meth)
+    for index, ins in enumerate(ins_list):
+        if not ins.get_name().startswith("invoke-static"):
+            continue
+        out = ins.get_output() or ""
+        if RUNTIME_CLASS not in out or f"->{method_name}(" not in out or index + 4 >= len(ins_list):
+            continue
+        if ins_list[index + 1].get_name() != "move-result" or ins_list[index + 2].get_name() != "if-eqz":
+            continue
+        finish = ins_list[index + 3]
+        if finish.get_name().startswith("invoke-virtual") and "Landroid/app/Activity;->finish()V" in (finish.get_output() or ""):
+            return ins_list[index + 4].get_name() == "return-void"
+    return False
+
+
+def has_runtime_call(meth: DexMethod, method_name: str, class_name: str = RUNTIME_CLASS) -> bool:
+    needle = f"{class_name}->{method_name}("
+    return any(
+        ins.get_name().startswith("invoke-") and needle in (ins.get_output() or "")
+        for ins in instructions_of(meth)
     )
 
 
-def string_value(ins) -> str | None:
-    """The string a const-string instruction loads, unquoted.
-
-    androguard renders `v2, "https://…"`; the tests' fakes render `"…"`.
-    """
-    out = ins.get_output() or ""
-    start, end = out.find('"'), out.rfind('"')
-    if start == -1 or end <= start:
-        return None
-    return out[start + 1 : end]
+def runtime_call_hits(index: dict, method_name: str, class_name: str = RUNTIME_CLASS) -> int:
+    if _STRING_CACHE:
+        return _CALL_COUNTS.get((class_name, method_name), 0)
+    return sum(
+        ins.get_name().startswith("invoke-") and f"{class_name}->{method_name}(" in (ins.get_output() or "")
+        for methods in index.values()
+        for m in methods
+        for ins in instructions_of(m)
+    )
 
 
 def account_provider_fetch(index: dict, has_get_samsung_account_id: bool) -> tuple[bool, str]:
-    """The 7.x provider fetch (SamsungAccountDataSourceImpl coroutine) must be a
-    null stub and no live one may remain. 6.x builds fetch through
-    getSamsungAccountId instead, which check 1 already asserts."""
     live, stubbed = [], []
     for cls, methods in index.items():
         if ACCOUNT_SOURCE not in cls:
@@ -169,24 +258,20 @@ def account_provider_fetch(index: dict, has_get_samsung_account_id: bool) -> tup
         for m in methods:
             if m.name != "invokeSuspend" or m.method_ref is None:
                 continue
-            if stub_shape(m) == "return-null":
+            if runtime_stub_shape(m, "isAccountBypassEnabled") == "return-null":
                 stubbed.append(f"{cls}->{m.name}")
             elif any("getSamsungAccountId" in s for s in method_strings(m)) and method_references(m, "ContentResolver", "call"):
                 live.append(f"{cls}->{m.name}")
     if live:
         return False, f"provider fetch still alive: {live[0]}"
     if stubbed:
-        return True, f"null stub: {stubbed[0]}"
+        return True, f"conditional null stub: {stubbed[0]}"
     if has_get_samsung_account_id:
-        return True, "6.x build — the getSamsungAccountId stub covers the fetch"
-    return False, "no null-stubbed provider fetch under SamsungAccountDataSourceImpl"
+        return True, "6.x build — getSamsungAccountId covers the fetch"
+    return False, "no conditionally stubbed provider fetch under SamsungAccountDataSourceImpl"
 
 
 def promotion_display_path(index: dict) -> tuple[bool, str]:
-    """hideHomePromotionPanelPatch: the promotion ViewModel's display path must
-    start with the 2-instruction sget-object/return-object early exit — the
-    patcher prepends it, so the log tag it carried stays in the dead original
-    body. Absent package = build without ads, OK."""
     live, stubbed = [], []
     view_models = {
         cls: methods
@@ -198,64 +283,121 @@ def promotion_display_path(index: dict) -> tuple[bool, str]:
     for cls, methods in view_models.items():
         for m in methods:
             ins = instructions_of(m)
-            names = [i.get_name() for i in ins]
             has_tag = any(
-                n.startswith("const-string") and PROMOTION_TAG in (i.get_output() or "")
-                for n, i in zip(names, ins)
+                i.get_name().startswith("const-string") and PROMOTION_TAG in (i.get_output() or "")
+                for i in ins
             )
             params, ret = parse_descriptor(m.descriptor)
             if (
                 ret == "Ljava/lang/Object;"
                 and len(params) == 2
                 and m.access_flags & STATIC
-                and names[:2] == ["sget-object", "return-object"]
+                and runtime_stub_shape(m, "isPromotionBlockingEnabled") == "return-field"
             ):
                 stubbed.append(f"{cls}->{m.name}")
             elif has_tag:
                 live.append(f"{cls}->{m.name}")
-    if stubbed:
-        return True, f"stubbed: {stubbed[0]}"
     if live:
         return False, f"display path still live: {live[0]}"
-    return False, "ViewModel present but no display-path stub found"
+    if stubbed:
+        return True, f"conditional load stub plus explicit view hooks required: {stubbed[0]}"
+    return False, "ViewModel present but no conditional display-path stub found"
 
 
-def host_is_null_routed(value: str) -> bool:
-    """True when every occurrence of the SA host in `value` carries the dead
-    suffix — the patch rewrites the *host*, so a path may follow it
-    (`https://dls.di.atlas.samsung.com.invalid/v3/sdk/stream`)."""
-    return ATLAS_HOST not in value.replace(ATLAS_HOST + DEAD_SUFFIX, "")
+def _method(index: dict, cls: str, name: str) -> DexMethod | None:
+    return next((m for m in index.get(cls, []) if m.name == name), None)
 
 
-def atlas_null_routed(index: dict) -> tuple[bool, str]:
-    """disableSamsungDiagnosticsPatch: every const-string carrying the SA
-    collector host must have it null-routed to the reserved .invalid TLD, so
-    uploads fail DNS. A method carrying both a routed and a live host counts as
-    live. Absent anchor = build without the SA SDK, OK."""
-    live, routed = [], []
-    for cls, methods in index.items():
-        for m in methods:
-            values = [
-                v
-                for v in (string_value(i) for i in instructions_of(m) if i.get_name().startswith("const-string"))
-                if v and ATLAS_HOST in v
-            ]
-            if not values:
-                continue
-            who = f"{cls}->{m.name}"
-            (routed if all(host_is_null_routed(v) for v in values) else live).append(who)
-    if live:
-        return False, f"SA collector still reachable: {live[0]}"
-    if routed:
-        return True, f"null-routed in {len(routed)} methods"
-    return True, "SA collector anchor absent (patch no-ops)"
+def promotion_surface_hooks(index: dict) -> tuple[bool, str]:
+    checks: list[tuple[str, bool]] = []
+    view = _method(index, DISCOVER_VIEW, "r")
+    if view:
+        checks.append(("Discover+ view refresh", find_runtime_stub(view, "hidePromotionView") == "return-void"))
+    calm = _method(index, CALM_VIEW, "setUpdated")
+    if calm:
+        checks.append(("Calm Premium card", find_runtime_stub(calm, "hidePromotionView") == "return-void"))
+    coupon_view = index.get(COUPON_VIEW, [])
+    if coupon_view:
+        checks.append(("coupon card inflation", any(m.name == "<init>" and has_runtime_call(m, "hidePromotionView") for m in coupon_view)))
+    discover_contents = [
+        (cls, m)
+        for cls, methods in index.items()
+        for m in methods
+        if m.name == "setContents" and m.descriptor.startswith("(Lcom/samsung/android/app/shealth/discoverplus/")
+    ]
+    if discover_contents:
+        guarded = [m for _, m in discover_contents if find_runtime_stub(m, "hidePromotionView") == "return-zero"]
+        inherited = [
+            m
+            for _, m in discover_contents
+            if m not in guarded and any(ins.get_name() == "invoke-super" for ins in instructions_of(m))
+        ]
+        checks.append(("Discover+ cards", bool(guarded) and len(guarded) + len(inherited) == len(discover_contents)))
+    home_views = [
+        m
+        for cls, methods in index.items()
+        if cls.startswith("Lcom/samsung/android/app/shealth/home/promotion/")
+        for m in methods
+        if m.name == "onCreateView"
+    ]
+    if home_views:
+        checks.append(("home promotion reinflation", all(has_runtime_call(m, "hidePromotionView") for m in home_views)))
+    commercial_entries = [
+        (cls, m)
+        for cls, methods in index.items()
+        for m in methods
+        if any("startMedicationCouponActivity sourceType=" in s or "1mg.com/online-doctor-consultation" in s for s in method_strings(m))
+    ]
+    if commercial_entries:
+        checks.append(("coupon/partner entry points", all(find_runtime_stub(m, "isPromotionBlockingEnabled") == "return-void" for _, m in commercial_entries)))
+    activity_types = [
+        "Lcom/samsung/android/app/shealth/home/promotion/HomeEventTabActivity;",
+        "Lcom/samsung/android/app/shealth/home/promotion/HomePromotionDetailActivity;",
+        "Lcom/samsung/android/app/shealth/tracker/medication/ui/views/coupon/MedicationCouponActivity;",
+    ]
+    for cls in activity_types:
+        on_create = _method(index, cls, "onCreate")
+        if on_create:
+            checks.append((f"activity {cls.rsplit('/', 1)[-1]}", activity_finish_guard(on_create)))
+    simple_web = _method(index, SIMPLE_WEB_VIEW, "onCreate")
+    if simple_web:
+        checks.append(("second promotion WebView", activity_finish_guard(simple_web) and any(
+            ins.get_name() == "instance-of" and SECOND_WEB_VIEW in (ins.get_output() or "")
+            for ins in instructions_of(simple_web)
+        )))
+    failed = [name for name, ok in checks if not ok]
+    if failed:
+        return False, "missing or invalid hooks: " + ", ".join(failed)
+    if not checks:
+        return True, "commercial anchors absent (patch no-ops)"
+    return True, f"{len(checks)} identified view/activity/entry-point groups guarded"
+
+
+def atlas_runtime_blocked(index: dict) -> tuple[bool, str]:
+    checks: list[tuple[str, bool]] = []
+    api_methods = index.get(ATLAS_API, [])
+    if api_methods:
+        checks.append(("Atlas URL builder", any(
+            runtime_stub_shape(m, "isDiagnosticsBlockingEnabled") == "return-runtime-string"
+            and has_runtime_call(m, "blockedAtlasEndpoint")
+            for m in api_methods
+        )))
+    senders = [
+        (cls, m)
+        for cls, methods in index.items()
+        for m in methods
+        if any("dls.di.atlas.samsung.com" in s for s in method_strings(m))
+        and any("[DLS SEND] Send :" in s for s in method_strings(m))
+    ]
+    if senders:
+        checks.append(("Atlas DLS sender", all(find_runtime_stub(m, "isDiagnosticsBlockingEnabled") == "return-void" for _, m in senders)))
+    failed = [name for name, ok in checks if not ok]
+    if failed:
+        return False, ", ".join(failed)
+    return True, f"{len(checks)} Atlas send paths conditionally blocked" if checks else "Atlas anchors absent"
 
 
 def diagmon_writers_stubbed(index: dict) -> tuple[bool, str]:
-    """disableSamsungDiagnosticsPatch: void methods referencing the DiagMon
-    authority must start with the prepended return-void. Non-void methods and
-    constructors/initializers are exempt by design (a return inside <init>
-    before the superclass call is a VerifyError). Absent anchor = OK."""
     live, stubbed, found_authority = [], [], False
     for cls, methods in index.items():
         for m in methods:
@@ -265,43 +407,95 @@ def diagmon_writers_stubbed(index: dict) -> tuple[bool, str]:
             _, ret = parse_descriptor(m.descriptor)
             if ret != "V" or m.name in ("<init>", "<clinit>"):
                 continue
-            if stub_shape(m) == "return-void":
+            if runtime_stub_shape(m, "isDiagnosticsBlockingEnabled") == "return-void":
                 stubbed.append(f"{cls}->{m.name}")
             else:
                 live.append(f"{cls}->{m.name}")
     if live:
         return False, f"DiagMon writer still live: {live[0]}"
     if stubbed:
-        return True, f"stubbed: {stubbed[0]}"
-    if found_authority:
-        return True, "authority present but no eligible void writers"
-    return True, "DiagMon anchor absent (patch no-ops)"
+        return True, f"{len(stubbed)} conditional DiagMon writers"
+    return True, "DiagMon authority present but no eligible writers" if found_authority else "DiagMon anchor absent"
+
+
+def health_analytics_blocked(index: dict) -> tuple[bool, str]:
+    expected = {"post", "queue", "baseUrl"}
+    found, hooked = set(), set()
+    for cls, methods in index.items():
+        for m in methods:
+            strings = method_strings(m)
+            if not any(UEP_TAG in s for s in strings):
+                continue
+            params, ret = parse_descriptor(m.descriptor)
+            kind = None
+            shape = None
+            if ret == "V" and params == ["I", "I", "Landroid/os/Bundle;"]:
+                kind, shape = "post", "return-void"
+            elif ret == "I" and params == ["Lorg/json/JSONObject;"]:
+                kind, shape = "queue", "return-zero"
+            elif ret == "Ljava/lang/String;" and not params and any("samsunghealthanalytics.com" in s for s in strings):
+                kind, shape = "baseUrl", "return-string"
+            if kind:
+                found.add(kind)
+                if runtime_stub_shape(m, "isHealthAnalyticsBlockingEnabled") == shape:
+                    hooked.add(kind)
+                else:
+                    return False, f"UEP {kind} is not conditionally blocked ({cls}->{m.name})"
+    worker = _method(index, SYNC_TELEMETRY_WORKER, "checkConsent")
+    if worker:
+        found.add("worker")
+        if runtime_stub_shape(worker, "isHealthAnalyticsBlockingEnabled") == "return-zero":
+            hooked.add("worker")
+        else:
+            return False, "SyncTelemetryWorker.checkConsent is not conditionally false"
+    missing = (expected | {"worker"}) - hooked
+    if missing and found:
+        return False, f"missing Health/UEP hooks: {sorted(missing)}"
+    return True, f"Health/UEP hooks: {sorted(hooked)}" if hooked else "Health/UEP anchors absent"
+
+
+def firebase_analytics_blocked(index: dict) -> tuple[bool, str]:
+    methods = index.get(FIREBASE_ANALYTICS, [])
+    if not methods:
+        return True, "Firebase analytics anchor absent"
+    expected = {
+        "logToScion": "return-void",
+        "logToFirelog": "return-void",
+        "deliveryMetricsExportToBigQueryEnabled": "return-zero",
+    }
+    for name, shape in expected.items():
+        method = _method(index, FIREBASE_ANALYTICS, name)
+        if method is None or runtime_stub_shape(method, "isFirebaseAnalyticsBlockingEnabled") != shape:
+            return False, f"Firebase hook missing or invalid: {name}"
+    return True, "3 Firebase analytics hooks conditionally blocked"
+
+
+def open_telemetry_blocked(index: dict) -> tuple[bool, str]:
+    methods = index.get(BWELL_TELEMETRY, [])
+    if not methods:
+        return True, "OpenTelemetry/BWell anchor absent"
+    if not any(runtime_stub_shape(m, "isOpenTelemetryBlockingEnabled") == "return-field" for m in methods):
+        return False, "BWell no-op singleton is not conditionally returned"
+    return True, "BWell/OpenTelemetry no-op singleton conditionally returned"
 
 
 def maker_check_methods(index: dict) -> set[tuple[str, str]]:
-    """The app-wide device-maker checks: static `()Z` methods reading
-    Build.MANUFACTURER and comparing against exactly "samsung" — the shape
-    HealthSharingPatch leaves untouched but rewrites the results of."""
     makers = set()
     for cls, methods in index.items():
         for m in methods:
             if m.descriptor != "()Z" or not m.access_flags & STATIC or m.method_ref is None:
                 continue
+            if not any("samsung" in value for value in method_strings(m)):
+                continue
             ins_list = instructions_of(m)
             if not any(i.get_name() == "sget-object" and BUILD_MANUFACTURER in (i.get_output() or "") for i in ins_list):
                 continue
-            if any(
-                string_value(i) == "samsung"
-                for i in ins_list
-                if i.get_name().startswith("const-string")
-            ):
+            if any(string_value(i) == "samsung" for i in ins_list if i.get_name().startswith("const-string")):
                 makers.add((cls, m.name))
     return makers
 
 
 def _static_callee(out: str) -> tuple[str, str] | None:
-    """The (class, name) an invoke-static call refers to. Handles androguard's
-    `{ v0 }, Lcls;->name(...)` rendering and bare `Lcls;->name(...)` fakes."""
     ref = out.split("}, ")[-1].strip()
     if "->" not in ref:
         return None
@@ -309,11 +503,24 @@ def _static_callee(out: str) -> tuple[str, str] | None:
     return cls, rest.split("(", 1)[0]
 
 
+def _sharing_guard(ins_list: list, call_index: int) -> bool:
+    i = call_index + 1
+    if i + 5 >= len(ins_list):
+        return False
+    if ins_list[i].get_name() != "move-result":
+        return False
+    if not ins_list[i + 1].get_name().startswith("invoke-static") or "MorpheRuntime;->isHealthSharingEnabled()Z" not in (ins_list[i + 1].get_output() or ""):
+        return False
+    if ins_list[i + 2].get_name() != "move-result" or ins_list[i + 3].get_name() != "if-eqz":
+        return False
+    if ins_list[i + 4].get_name() != "const/16" or _literal(ins_list[i + 4].get_output() or "") != 1:
+        return False
+    original = registers_before_ref(ins_list[i].get_output() or "")
+    forced = registers_before_ref(ins_list[i + 4].get_output() or "")
+    return len(original) == len(forced) == 1 and original == forced
+
+
 def health_sharing_forced(index: dict) -> tuple[bool, str]:
-    """enableHealthDataSharingPatch: in every method carrying the sharing log
-    line, each call to a maker check must be followed by `const/16 vN, 0x1`
-    (the forced result) instead of a move-result. Absent log line = build
-    without the sharing checks, OK."""
     gates = [
         (cls, m)
         for cls, methods in index.items()
@@ -323,45 +530,28 @@ def health_sharing_forced(index: dict) -> tuple[bool, str]:
     if not gates:
         return True, "no sharing checks (patch no-ops)"
     makers = maker_check_methods(index)
-    live, forced, call_sites = 0, 0, 0
+    live, guarded = 0, 0
     for cls, m in gates:
         ins_list = instructions_of(m)
         for i, ins in enumerate(ins_list):
             if not ins.get_name().startswith("invoke-static"):
                 continue
-            callee = _static_callee(ins.get_output() or "")
-            if callee not in makers:
+            if _static_callee(ins.get_output() or "") not in makers:
                 continue
-            call_sites += 1
-            nxt = ins_list[i + 1] if i + 1 < len(ins_list) else None
-            # androguard prints the literal as "1" (decimal) or "0x1" depending on version
-            literal = (nxt.get_output() or "").split(",")[-1].strip() if nxt is not None else ""
-            if nxt is not None and nxt.get_name() == "const/16" and literal in ("1", "0x1"):
-                forced += 1
+            if _sharing_guard(ins_list, i):
+                guarded += 1
             else:
                 live += 1
     if live:
-        return False, f"{live} maker check result(s) still live"
-    if forced:
-        return True, f"forced ({forced} maker results read Samsung)"
-    if call_sites:
-        return False, "sharing gates found but maker checks were neither live nor forced"
-    return False, f"sharing gates present but no maker check call sites found ({len(makers)} maker methods)"
-
-
-def _literal(out: str) -> int | None:
-    """The numeric literal of a const rendering: decimal (`1677721600`) or hex (`0x64000000`)."""
-    token = out.split(",")[-1].strip()
-    try:
-        return int(token, 16) if token.lower().startswith(("0x", "-0x")) else int(token)
-    except ValueError:
-        return None
+        return False, f"{live} maker check result(s) lack the runtime guard"
+    if guarded:
+        return True, f"{guarded} maker results conditionally read Samsung"
+    return False, "sharing gates present but no maker check call sites found"
 
 
 def _branch_offset(out: str) -> int | None:
-    """The relative code-unit offset of an `if` rendering (`+0012h`), or None."""
-    m = re.search(r"([+-]?)([0-9a-f]+)h\s*$", out)
-    return (-1 if m.group(1) == "-" else 1) * int(m.group(2), 16) if m else None
+    match = re.search(r"([+-]?)([0-9a-f]+)h\s*$", out)
+    return (-1 if match.group(1) == "-" else 1) * int(match.group(2), 16) if match else None
 
 
 def _matches(ins, want) -> bool:
@@ -374,45 +564,33 @@ def _regs(out: str, invoke: bool) -> list[int]:
 
 
 def signin_return_refront(index: dict) -> tuple[bool, str]:
-    """returnToAppAfterWebSignInPatch: after the redirect receiver's callback
-    dispatch must sit the injected block that brings the sign-in screen back to
-    the front, then the stock finish(). Checked: opcodes in order; each
-    register keeps one category (ints in one, references in the others) and
-    the roles line up; CLEAR_TOP | SINGLE_TOP; and the three branches land
-    where they must (both skips on the block's own finish, the stock
-    no-callback skip on the stock finish). A build without the browser
-    sign-in hand-off is OK: the patch no-ops there."""
     on_create = next(
-        (
-            m
-            for m in index.get(RESPONSE_ACTIVITY, [])
-            if m.name == "onCreate" and m.descriptor == "(Landroid/os/Bundle;)V"
-        ),
+        (m for m in index.get(RESPONSE_ACTIVITY, []) if m.name == "onCreate" and m.descriptor == "(Landroid/os/Bundle;)V"),
         None,
     )
     ins_list = instructions_of(on_create) if on_create else []
     dispatch = next(
-        (
-            i
-            for i, ins in enumerate(ins_list)
-            if ins.get_name() == "invoke-interface" and FUNCTION1_INVOKE in (ins.get_output() or "")
-        ),
+        (i for i, ins in enumerate(ins_list) if ins.get_name() == "invoke-interface" and FUNCTION1_INVOKE in (ins.get_output() or "")),
         None,
     )
     if dispatch is None:
         return True, "no browser sign-in hand-off (patch no-ops)"
-
     names = [i.get_name() for i in ins_list]
     outs = [i.get_output() or "" for i in ins_list]
-    start, own_finish, stock_finish = dispatch + 1, dispatch + 1 + 12, dispatch + 1 + 14
+    start = dispatch + 1
+    own_finish = start + 15
+    disabled_nop = start + 17
+    stock_finish = start + 18
     if (
         len(ins_list) < stock_finish + 2
-        or names[stock_finish] != FINISH[0]
-        or FINISH[1] not in outs[stock_finish]
-        or names[stock_finish + 1] != RETURN[0]
+        or names[stock_finish] != "invoke-virtual"
+        or "->finish()V" not in outs[stock_finish]
+        or names[stock_finish + 1] != "return-void"
     ):
         return False, "the redirect receiver still only finishes after the callback"
     block = ins_list[start:stock_finish]
+    if len(block) != len(REFRONT_BLOCK):
+        return False, "the conditional re-front block has an unexpected length"
     for k, want in enumerate(REFRONT_BLOCK):
         if not _matches(block[k], want):
             return False, f"the re-front block differs at instruction {k} ({names[start + k]})"
@@ -420,31 +598,32 @@ def signin_return_refront(index: dict) -> tuple[bool, str]:
     def one(k: int, invoke: bool, position: int = 0) -> int:
         return _regs(outs[start + k], invoke)[position]
 
-    accessor_out = outs[start + 2].split(", ", 1)[-1]
+    accessor_out = outs[start + 5].split(", ", 1)[-1]
     function = registers(outs[dispatch])[0]
-    int_register = one(0, False)  # instance-of destination
-    reference_roles = {function, one(2, True), one(3, False), one(4, False, 1), one(7, False)}
-    int_roles = {int_register, one(1, False), one(4, False), one(5, False), one(9, False), one(10, True, 1)}
+    int_register = one(3, False)
+    reference_roles = {function, one(5, True), one(6, False), one(7, False, 1), one(10, False)}
+    int_roles = {
+        int_register, one(1, False), one(2, False), one(4, False), one(7, False),
+        one(8, False), one(12, False), one(13, True, 1),
+    }
     owner = registers(outs[stock_finish])[0]
-    intent = one(6, False)
-    owner_roles = {owner, one(8, True, 1), one(11, True), one(12, True)}
-    intent_roles = {intent, one(8, True), one(10, True), one(11, True, 1)}
+    owner_roles = {owner, one(11, True, 1), one(14, True), one(15, True)}
+    intent = one(9, False)
+    intent_roles = {intent, one(11, True), one(13, True), one(14, True, 1)}
     if len(reference_roles) != 1 or len(int_roles) != 1 or len(owner_roles) != 1 or len(intent_roles) != 1:
         return False, "the re-front block's registers do not keep their roles"
     if len({next(iter(reference_roles)), next(iter(int_roles)), next(iter(owner_roles)), next(iter(intent_roles))}) != 4:
         return False, "the re-front block's register roles overlap"
-    if _literal(outs[start + 9]) != RETURN_FLAGS:
+    if _literal(outs[start + 12]) != RETURN_FLAGS:
         return False, "the re-front flags are not CLEAR_TOP | SINGLE_TOP"
 
-    # Where the branches land. Real dex carries instruction lengths; the tests'
-    # fakes do not and skip this part.
     lengths = [getattr(ins, "get_length", lambda: None)() for ins in ins_list]
     if all(isinstance(n, int) for n in lengths):
         offsets = [sum(lengths[:i]) // 2 for i in range(len(ins_list))]
-        for k in (1, 5):  # both skips → the block's own finish
+        for k, target in ((2, disabled_nop), (4, own_finish), (8, own_finish)):
             rel = _branch_offset(outs[start + k])
-            if rel is None or offsets[start + k] + rel != offsets[own_finish]:
-                return False, "a skip in the re-front block does not jump to the block's finish()"
+            if rel is None or offsets[start + k] + rel != offsets[target]:
+                return False, f"branch {k} in the re-front block does not land on its intended target"
         stock_skips = [
             i
             for i in range(dispatch)
@@ -454,119 +633,102 @@ def signin_return_refront(index: dict) -> tuple[bool, str]:
         ]
         if not stock_skips:
             return False, "the stock no-callback skip no longer lands on the stock finish()"
-    return True, f"re-front block in place ({accessor_out})"
+    return True, f"conditional re-front block in place ({accessor_out})"
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--original", required=True, type=Path)
-    ap.add_argument("--patched", required=True, type=Path)
-    ap.add_argument("--json-out", type=Path, default=None)
-    args = ap.parse_args()
-
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--original", required=True, type=Path)
+    parser.add_argument("--patched", required=True, type=Path)
+    parser.add_argument("--json-out", type=Path)
+    args = parser.parse_args()
     make_console_safe()
-    for p in (args.original, args.patched):
-        if not p.is_file():
-            sys.exit(f"FATAL: APK not found: {p}")
-
+    for path in (args.original, args.patched):
+        if not path.is_file():
+            sys.exit(f"FATAL: APK not found: {path}")
     print(f"Verifying patched APK: {args.patched.name}")
-    print(f"  original: {args.original.name}")
-
     print("Indexing patched dex…", file=sys.stderr)
     patched_index, _ = load_dex_index(args.patched)
-
+    prepare_index(patched_index)
     fingerprints = parse_fingerprints()
     mark_optional(fingerprints)
-
     hard_fail, results = [], []
 
-    # 1. Fingerprint methods are stubs.
     for fp in fingerprints:
         match = find_fingerprint(patched_index, fp)
-        shape = stub_shape(match) if match else None
+        shape = runtime_stub_shape(match) if match else None
         if shape:
-            status, detail = "STUBBED", shape
+            status, detail = "GUARDED", shape
         elif match is None and fp.optional:
             status, detail = "ABSENT", "not in this Health version"
         elif match is None:
             status, detail = "MISSING", "not found in patched dex"
             hard_fail.append(fp.name)
         else:
-            status, detail = "NOT_STUBBED", f"{len(instructions_of(match))} instructions"
+            status, detail = "NOT_GUARDED", f"{len(instructions_of(match))} instructions"
             hard_fail.append(fp.name)
         results.append({"check": fp.name, "status": status, "detail": detail})
-
-    stubbed = sum(r["status"] == "STUBBED" for r in results)
+    guarded = sum(r["status"] == "GUARDED" for r in results)
     absent = sum(r["status"] == "ABSENT" for r in results)
-    print(f"\nFingerprint stubs: {stubbed} stubbed, {absent} absent (optional), {len(results) - stubbed - absent} not")
-    for r in results:
-        if r["status"] != "STUBBED":
-            print(f"  {r['status']:12} {r['check']} — {r['detail']}")
+    print(f"Fingerprint stubs: {guarded} guarded, {absent} absent (optional), {len(results) - guarded - absent} not")
 
-    # 2. No Samsung Account provider fetch left alive.
-    fetch_ok, fetch_detail = account_provider_fetch(
-        patched_index,
-        has_six_x_account_redirect(patched_index),
-    )
-    print(f"\nAccount provider fetch: {'OK' if fetch_ok else 'NOT STUBBED'} — {fetch_detail}")
-    if not fetch_ok:
-        hard_fail.append("account_provider_fetch")
+    fetch_ok, fetch_detail = account_provider_fetch(patched_index, has_six_x_account_redirect(patched_index))
+    resolver_count = runtime_call_hits(patched_index, "resolveAccountString")
+    signin_count = const_string_hits(patched_index, SIGNIN)
+    dummy_count = const_string_hits(patched_index, DUMMY)
+    account_ok = fetch_ok and resolver_count > 0
+    print(f"Account: {'OK' if account_ok else 'FAIL'} — {fetch_detail}; {resolver_count} runtime resolvers")
+    print(f"Account strings retained for bidirectional resolution: {SIGNIN}={signin_count}, {DUMMY}={dummy_count}")
+    if not account_ok:
+        hard_fail.append("account_runtime_resolver")
 
-    # 3. Signin package replaced in dex const-strings.
-    signin_patched = const_string_hits(patched_index, SIGNIN)
-    dummy_patched = const_string_hits(patched_index, DUMMY)
-    print(f"Signin strings in patched dex: {SIGNIN}={signin_patched}, {DUMMY}={dummy_patched}")
-    if signin_patched > 0 or dummy_patched == 0:
-        hard_fail.append("signin_package_replace")
+    missing_keys = [key for key in RUNTIME_KEYS if runtime_call_hits(patched_index, key) == 0]
+    settings_count = runtime_call_hits(patched_index, "install", SETTINGS_CLASS)
+    runtime_ok = not missing_keys and settings_count > 0
+    print(f"Runtime settings: {'OK' if runtime_ok else 'FAIL'} — install calls={settings_count}, missing keys={missing_keys}")
+    if not runtime_ok:
+        hard_fail.append("runtime_settings")
 
-    # 4. Promotion (ad) display path — hideHomePromotionPanelPatch.
     promo_ok, promo_detail = promotion_display_path(patched_index)
-    print(f"Promotion display path: {'OK' if promo_ok else 'FAIL'} — {promo_detail}")
-    if not promo_ok:
-        hard_fail.append("promotion_display_stub")
-    results.append(
-        {"check": "promotion_display_path", "status": "OK" if promo_ok else "FAIL", "detail": promo_detail}
-    )
+    surfaces_ok, surfaces_detail = promotion_surface_hooks(patched_index)
+    promotions_ok = promo_ok and surfaces_ok
+    print(f"Promotions: {'OK' if promotions_ok else 'FAIL'} — {promo_detail}; {surfaces_detail}")
+    if not promotions_ok:
+        hard_fail.append("promotion_runtime_hooks")
 
-    # 5. Diagnostics — disableSamsungDiagnosticsPatch.
-    atlas_ok, atlas_detail = atlas_null_routed(patched_index)
-    diag_ok, diag_detail = diagmon_writers_stubbed(patched_index)
-    diagnostics_ok = atlas_ok and diag_ok
-    diagnostics_detail = f"SA: {atlas_detail}; DiagMon: {diag_detail}"
-    print(f"Samsung diagnostics: {'OK' if diagnostics_ok else 'FAIL'} — {diagnostics_detail}")
-    if not diagnostics_ok:
-        hard_fail.append("diagnostics_null_route")
-    results.append(
-        {"check": "diagnostics_null_route", "status": "OK" if diagnostics_ok else "FAIL", "detail": diagnostics_detail}
-    )
+    diagnostic_checks = {
+        "atlas": atlas_runtime_blocked(patched_index),
+        "diagmon": diagmon_writers_stubbed(patched_index),
+        "health_analytics": health_analytics_blocked(patched_index),
+        "firebase": firebase_analytics_blocked(patched_index),
+        "open_telemetry": open_telemetry_blocked(patched_index),
+    }
+    for name, (ok, detail) in diagnostic_checks.items():
+        print(f"Telemetry {name}: {'OK' if ok else 'FAIL'} — {detail}")
+        if not ok:
+            hard_fail.append(f"telemetry_{name}")
 
-    # 6. Health sharing maker checks — enableHealthDataSharingPatch.
     share_ok, share_detail = health_sharing_forced(patched_index)
     print(f"Health sharing: {'OK' if share_ok else 'FAIL'} — {share_detail}")
     if not share_ok:
         hard_fail.append("health_sharing_forced")
-    results.append(
-        {"check": "health_sharing_forced", "status": "OK" if share_ok else "FAIL", "detail": share_detail}
-    )
-
-    # 7. Sign-in return — returnToAppAfterWebSignInPatch.
     return_ok, return_detail = signin_return_refront(patched_index)
     print(f"Sign-in return: {'OK' if return_ok else 'FAIL'} — {return_detail}")
     if not return_ok:
         hard_fail.append("signin_return_refront")
-    results.append(
-        {"check": "signin_return_refront", "status": "OK" if return_ok else "FAIL", "detail": return_detail}
-    )
 
     report = {
         "original": str(args.original),
         "patched": str(args.patched),
         "fingerprint_stubs": results,
         "account_provider_fetch": {"ok": fetch_ok, "detail": fetch_detail},
-        "signin_const_strings_patched": signin_patched,
-        "dummy_const_strings_patched": dummy_patched,
+        "account_runtime_resolvers": resolver_count,
+        "signin_const_strings_retained": signin_count,
+        "dummy_const_strings": dummy_count,
+        "runtime_settings": {"ok": runtime_ok, "install_calls": settings_count, "missing_keys": missing_keys},
         "promotion_display_path": {"ok": promo_ok, "detail": promo_detail},
-        "diagnostics_null_route": {"ok": diagnostics_ok, "sa": atlas_detail, "diagmon": diag_detail},
+        "promotion_surface_hooks": {"ok": surfaces_ok, "detail": surfaces_detail},
+        "telemetry": {name: {"ok": ok, "detail": detail} for name, (ok, detail) in diagnostic_checks.items()},
         "health_sharing_forced": {"ok": share_ok, "detail": share_detail},
         "signin_return_refront": {"ok": return_ok, "detail": return_detail},
         "hard_failures": hard_fail,
@@ -574,13 +736,11 @@ def main() -> int:
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(report, indent=2))
-
     print()
     if hard_fail:
         print(f"RESULT: FAIL — {', '.join(hard_fail)}")
         return 1
-    print("RESULT: PASS — Knox stubs, account fetch stub, signin replacement, promotion stub,")
-    print("          diagnostics null-route, health sharing checks, and sign-in return all landed")
+    print("RESULT: PASS — all identified runtime guards and static DEX checks landed")
     return 0
 
 

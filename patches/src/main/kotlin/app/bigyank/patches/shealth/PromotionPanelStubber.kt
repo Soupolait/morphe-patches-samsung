@@ -1,48 +1,70 @@
 package app.bigyank.patches.shealth
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.patch.classDefByOrNull
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.findMutableMethodOf
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
-/**
- * Stub the Discover+ promotion (ad) card display path, content-scanned.
- *
- * The load coroutine lives under `home/promotion/discoverplus/` with a stable
- * log tag but per-build obfuscated names (`j` on 6.32, `q` on 7.00.6) and an
- * obfuscated kotlin-stdlib (Continuation and Unit are renamed per build).
- * The stub replicates the app's own offline early-exit — return the Kotlin
- * Unit singleton the original body already references — so the card state
- * never reaches LOADING/SUCCESS and the panel stays in its pre-fetch state.
- */
+private const val PROMOTION_LOG_TAG = "SHEALTH#PromotionDiscoverCardViewModel"
+private const val HOME_EVENT_TAG = "SHEALTH#HomeEventFragment"
+private const val PROMOTION_MESSAGE_TAG = "SHEALTH#PromotionMessageListener"
+private const val HOME_PROMOTION_PACKAGE = "Lcom/samsung/android/app/shealth/home/promotion/"
+private const val RESPONSE_TYPE = "Lcom/samsung/android/app/shealth/home/promotion/HomeEventListViewModel\$ResponseType;"
+private const val DISCOVER_CARD_VIEW = "Lcom/samsung/android/app/shealth/home/promotion/discoverplus/PromotionDiscoverCardView;"
+private const val DISCOVER_BASE_CARD_VIEW = "Lcom/samsung/android/app/shealth/home/discoverplus/tileview/DpDefaultCardView;"
+private const val CALM_CARD_VIEW = "Lcom/samsung/android/app/shealth/tracker/mindfulness/main/views/MoodCalmSubscriptionCard;"
+private const val COUPON_CARD_VIEW = "Lcom/samsung/android/app/shealth/tracker/medication/ui/widget/MedicationCouponCardView;"
+private const val COUPON_ACTIVITY = "Lcom/samsung/android/app/shealth/tracker/medication/ui/views/coupon/MedicationCouponActivity;"
+private val PROMOTION_ACTIVITIES = listOf(
+    "Lcom/samsung/android/app/shealth/home/promotion/HomeEventTabActivity;",
+    "Lcom/samsung/android/app/shealth/home/promotion/HomePromotionDetailActivity;",
+    "Lcom/samsung/android/app/shealth/home/promotion/HomeSecondWebViewActivity;",
+    COUPON_ACTIVITY,
+)
+private val LOG = java.util.logging.Logger.getLogger("SamsungHealth")
+
 internal fun stubPromotionDisplayPath() {
+    val loadPaths = stubDiscoverPromotionLoad()
+    val viewHooks = hideCommercialViews()
+    val homeHooks = stubHomePromotionPaths()
+    val activityHooks = finishPromotionActivities()
+    val entryPoints = stubCommercialEntryPoints()
+    LOG.info(
+        "Promotions: $loadPaths load paths, $viewHooks view groups, $homeHooks home paths, " +
+            "$activityHooks activities and $entryPoints entry points runtime-guarded",
+    )
+}
+
+private fun stubDiscoverPromotionLoad(): Int {
+    var hooked = 0
     classDefForEach { classDef ->
         if (!classDef.type.contains("promotion/discoverplus")) return@classDefForEach
         val stubs = classDef.methods.mapNotNull { method ->
             if (!isPromotionDisplayPath(method)) return@mapNotNull null
-            // `sget-object vN, Lunit;->a:Lunit;` — the self-typed singleton field the
-            // original body returns from its no-network path; Unit is obfuscated per
-            // build, so the reference is lifted from the method itself.
             val unitField = method.findUnitSingletonField() ?: return@mapNotNull null
-            method to "sget-object v0, $unitField\nreturn-object v0"
+            method to unitField
         }
         if (stubs.isEmpty()) return@classDefForEach
-
         val mutableClass = mutableClassDefBy(classDef)
-        stubs.forEach { (method, body) ->
-            // Prepend the early exit; the original body stays as dead code and the
-            // try blocks keep covering their original ranges.
-            mutableClass.findMutableMethodOf(method).addInstructions(0, body)
+        stubs.forEach { (method, unitField) ->
+            mutableClass.findMutableMethodOf(method).returnEarlyWhenEnabled(
+                RuntimeKey.PROMOTIONS,
+                "sget-object t1, $unitField\nreturn-object t1",
+            )
+            hooked++
         }
     }
+    return hooked
 }
-
-private const val PROMOTION_LOG_TAG = "SHEALTH#PromotionDiscoverCardViewModel"
 
 private fun isPromotionDisplayPath(method: Method): Boolean {
     if (method.returnType != "Ljava/lang/Object;") return false
@@ -65,4 +87,183 @@ private fun Method.findUnitSingletonField(): String? {
             null
         }
     }.firstOrNull()
+}
+
+private fun hideCommercialViews(): Int {
+    var groups = 0
+    groups += hideViewConstructors(DISCOVER_CARD_VIEW)
+    hideNamedMethod(DISCOVER_CARD_VIEW, "r", "V", 2)?.hideViewAndReturnEarlyWhenEnabled("p0", "return-void")?.let { groups++ }
+    hideNamedMethod(DISCOVER_CARD_VIEW, "setView", "V", 1)?.hideViewAndReturnEarlyWhenEnabled("p0", "return-void")?.let { groups++ }
+
+    val discoverCard = classDefByOrNull(DISCOVER_BASE_CARD_VIEW)
+    val baseType = discoverCard?.superclass
+    if (baseType != null) {
+        groups += hideViewConstructors(baseType)
+        hideNamedMethod(baseType, "setContents", "Z", 1)?.hideViewAndReturnEarlyWhenEnabled(
+            "p0",
+            "const/4 t0, 0x0\nreturn t0",
+        )?.let { groups++ }
+    }
+
+    groups += hideViewConstructors(CALM_CARD_VIEW)
+    hideNamedMethod(CALM_CARD_VIEW, "setUpdated", "V", 1)?.hideViewAndReturnEarlyWhenEnabled("p0", "return-void")?.let { groups++ }
+    groups += hideViewConstructors(COUPON_CARD_VIEW)
+    return groups
+}
+
+private fun hideViewConstructors(type: String): Int {
+    val classDef = classDefByOrNull(type) ?: return 0
+    val constructors = classDef.methods.filter { it.name == "<init>" && it.implementation != null }
+    if (constructors.isEmpty()) return 0
+    val mutableClass = mutableClassDefBy(classDef)
+    var hooked = 0
+    constructors.forEach { method ->
+        val returns = method.implementation!!.instructions.mapIndexedNotNull { index, instruction ->
+            if (instruction.opcode == Opcode.RETURN_VOID) index else null
+        }
+        if (returns.isEmpty()) return@forEach
+        val mutableMethod = mutableClass.findMutableMethodOf(method)
+        returns.asReversed().forEach { index -> mutableMethod.hideViewAt(index, "p0") }
+        hooked++
+    }
+    return if (hooked == 0) 0 else 1
+}
+
+private fun hideNamedMethod(type: String, name: String, returnType: String, parameterCount: Int) =
+    classDefByOrNull(type)?.let { classDef ->
+        val method = classDef.methods.firstOrNull {
+            it.name == name && it.returnType == returnType && it.parameterTypes.size == parameterCount &&
+                it.implementation != null
+        } ?: return@let null
+        mutableClassDefBy(classDef).findMutableMethodOf(method)
+    }
+
+private fun stubHomePromotionPaths(): Int {
+    var hooked = 0
+    val fragments = mutableListOf<ClassDef>()
+    classDefForEach { classDef ->
+        if (!classDef.type.startsWith(HOME_PROMOTION_PACKAGE)) return@classDefForEach
+        if (classDef.methods.any { HOME_EVENT_TAG in it.stringConstants() }) fragments += classDef
+    }
+    val fragment = fragments.firstOrNull { candidate ->
+        candidate.methods.any {
+            it.name == "onCreateView" && it.returnType == "Landroid/view/View;" && it.parameterTypes.size == 3
+        }
+    }
+    if (fragment != null) {
+        val mutableClass = mutableClassDefBy(fragment)
+        fragment.methods.filter {
+            it.name in setOf("l0", "o0", "q0") && it.returnType == "V" && it.parameterTypes.isEmpty() &&
+                it.implementation != null
+        }.forEach { method ->
+            mutableClass.findMutableMethodOf(method).returnVoidWhenEnabled(RuntimeKey.PROMOTIONS)
+            hooked++
+        }
+        fragment.methods.filter {
+            it.name == "onCreateView" && it.returnType == "Landroid/view/View;" && it.parameterTypes.size == 3 &&
+                it.implementation != null
+        }.forEach { method ->
+            val returns = method.implementation!!.instructions.mapIndexedNotNull { index, instruction ->
+                if (instruction.opcode != Opcode.RETURN_OBJECT) return@mapIndexedNotNull null
+                index to (instruction as OneRegisterInstruction).registerA
+            }
+            if (returns.isNotEmpty()) {
+                val mutableMethod = mutableClass.findMutableMethodOf(method)
+                returns.asReversed().forEach { (index, register) -> mutableMethod.hideViewAt(index, "v$register") }
+                hooked++
+            }
+        }
+    }
+
+    classDefForEach { classDef ->
+        if (!classDef.type.startsWith(HOME_PROMOTION_PACKAGE)) return@classDefForEach
+        val responses = classDef.methods.filter {
+            it.returnType == "V" && it.implementation != null &&
+                (it.referencesField(RESPONSE_TYPE, "RESPONSE") || it.referencesField(RESPONSE_TYPE, "ERROR"))
+        }
+        val messages = classDef.methods.filter {
+            it.returnType == "V" && it.parameterTypes.size == 1 && it.implementation != null &&
+                PROMOTION_MESSAGE_TAG in it.stringConstants()
+        }
+        val methods = (responses + messages).distinctBy { it.name + it.parameterTypes.joinToString() }
+        if (methods.isEmpty()) return@classDefForEach
+        val mutableClass = mutableClassDefBy(classDef)
+        methods.forEach { method ->
+            mutableClass.findMutableMethodOf(method).returnVoidWhenEnabled(RuntimeKey.PROMOTIONS)
+            hooked++
+        }
+    }
+    return hooked
+}
+
+private fun finishPromotionActivities(): Int {
+    var hooked = 0
+    val guarded = mutableSetOf<Pair<String, String>>()
+    PROMOTION_ACTIVITIES.forEach { type ->
+        val classDef = classDefByOrNull(type) ?: return@forEach
+        var owner = classDef
+        var onCreate = owner.methods.firstOrNull(::isActivityOnCreate)
+        var instanceType: String? = null
+        if (onCreate == null) {
+            val superclass = owner.superclass ?: return@forEach
+            owner = classDefByOrNull(superclass) ?: return@forEach
+            onCreate = owner.methods.firstOrNull(::isActivityOnCreate) ?: return@forEach
+            instanceType = type
+        }
+        val instructions = onCreate.implementation!!.instructions.toList()
+        val superCall = instructions.indexOfFirst { instruction ->
+            if (instruction.opcode != Opcode.INVOKE_SUPER) return@indexOfFirst false
+            val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+            reference?.name == "onCreate"
+        }
+        if (superCall < 0) return@forEach
+        val key = owner.type to (instanceType ?: type)
+        if (!guarded.add(key)) return@forEach
+        val typeCheck = instanceType?.let {
+            "instance-of t0, p0, $it\nif-eqz t0, :morphe_original\n"
+        }.orEmpty()
+        mutableClassDefBy(owner).findMutableMethodOf(onCreate).addInstructions(
+            superCall + 1,
+            """
+                ${typeCheck}invoke-static {}, $RUNTIME_CLASS->${RuntimeKey.PROMOTIONS.methodName}()Z
+                move-result t0
+                if-eqz t0, :morphe_original
+                invoke-virtual { p0 }, Landroid/app/Activity;->finish()V
+                return-void
+                :morphe_original
+                nop
+            """.trimIndent(),
+        )
+        hooked++
+    }
+    return hooked
+}
+
+private fun isActivityOnCreate(method: Method): Boolean =
+    method.name == "onCreate" && method.returnType == "V" &&
+        method.parameterTypes.map(CharSequence::toString) == listOf("Landroid/os/Bundle;") &&
+        method.implementation != null
+
+private fun stubCommercialEntryPoints(): Int {
+    var hooked = 0
+    classDefForEach { classDef ->
+        val methods = classDef.methods.filter { method ->
+            if (method.returnType != "V" || method.implementation == null) return@filter false
+            val strings = method.stringConstants()
+            val couponStart = method.parameterTypes.size == 4 &&
+                method.parameterTypes.firstOrNull()?.toString() == "Landroid/content/Context;" &&
+                strings.any { "startMedicationCouponActivity sourceType=" in it }
+            val partnerClick = method.parameterTypes.map(CharSequence::toString) == listOf("I") &&
+                strings.any { "pharmeasy.in/samsung-health" in it } &&
+                strings.any { "1mg.com/online-doctor-consultation" in it }
+            couponStart || partnerClick
+        }
+        if (methods.isEmpty()) return@classDefForEach
+        val mutableClass = mutableClassDefBy(classDef)
+        methods.forEach { method ->
+            mutableClass.findMutableMethodOf(method).returnVoidWhenEnabled(RuntimeKey.PROMOTIONS)
+            hooked++
+        }
+    }
+    return hooked
 }

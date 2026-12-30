@@ -134,7 +134,7 @@ def mark_optional(fingerprints: list[Fingerprint]) -> None:
 
 def supported_targets() -> list[str]:
     src = CONSTANTS_KT.read_text(encoding="utf-8")
-    return re.findall(r'AppTarget\(version\s*=\s*"([^"]+)"\)', src)
+    return re.findall(r'AppTarget\(version\s*=\s*"([^"]+)"(?:\s*,|\s*\))', src)
 
 
 def parse_descriptor(descriptor: str) -> tuple[list[str], str]:

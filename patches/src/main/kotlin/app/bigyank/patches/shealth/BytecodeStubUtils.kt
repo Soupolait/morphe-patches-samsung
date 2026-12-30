@@ -1,73 +1,117 @@
 package app.bigyank.patches.shealth
 
 import app.morphe.patcher.Fingerprint
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.findMutableMethodOf
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
-import app.morphe.patcher.util.returnEarly
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 
-/**
- * Shared scan and stub helpers for the shealth patches.
- *
- * Stubs are written with the patcher's `returnEarly`, which inserts the return
- * at index 0 of the method: the original body stays as dead code and every try
- * block keeps covering its original range, so there is no stale try/catch
- * handling to do (the v1.0.4 VerifyError class of bug is impossible here).
- */
+internal const val RUNTIME_CLASS = "Lapp/bigyank/extension/shealth/MorpheRuntime;"
 
-/** What a content-scanned stub returns. */
+internal enum class RuntimeKey(val methodName: String) {
+    KNOX("isKnoxBypassEnabled"),
+    ACCOUNT("isAccountBypassEnabled"),
+    PROMOTIONS("isPromotionBlockingEnabled"),
+    DIAGNOSTICS("isDiagnosticsBlockingEnabled"),
+    HEALTH_SHARING("isHealthSharingEnabled"),
+    SIGNIN_RETURN("isSignInReturnEnabled"),
+    HEALTH_ANALYTICS("isHealthAnalyticsBlockingEnabled"),
+    FIREBASE_ANALYTICS("isFirebaseAnalyticsBlockingEnabled"),
+    OPEN_TELEMETRY("isOpenTelemetryBlockingEnabled"),
+}
+
 internal enum class StubReturn { ZERO, NULL, VOID }
 
-// ── Fingerprint stubs ────────────────────────────────────────────────────────
+internal fun Fingerprint.returnZero(key: RuntimeKey) = method.returnZeroWhenEnabled(key)
+internal fun Fingerprint.returnNull(key: RuntimeKey) = method.returnNullWhenEnabled(key)
 
-/**
- * Return the zero of the method's own type: `false` for `Z`, `0` for `I`
- * (`checkWarrantyBit` and friends are int-valued). `returnEarly` type-checks,
- * so a boolean cannot stand in for an int.
- */
-internal fun Fingerprint.returnZero() = method.returnZero()
-
-/** For methods returning an object (or a String code) — always return null. */
-internal fun Fingerprint.returnNull() = method.returnEarly(null)
-
-/**
- * Stub when the fingerprint resolves. The *lookup* may miss (per-version
- * layouts) and that is tolerated; a stub failure on a resolved method is not —
- * it would silently skip a gate.
- */
-internal fun Fingerprint.returnZeroIfPresent() {
-    methodOrNull?.returnZero()
+internal fun Fingerprint.returnZeroIfPresent(key: RuntimeKey) {
+    methodOrNull?.returnZeroWhenEnabled(key)
 }
 
-internal fun Fingerprint.returnNullIfPresent() {
-    methodOrNull?.returnEarly(null)
+internal fun Fingerprint.returnNullIfPresent(key: RuntimeKey) {
+    methodOrNull?.returnNullWhenEnabled(key)
 }
 
-private fun MutableMethod.returnZero() {
+internal fun MutableMethod.returnZeroWhenEnabled(key: RuntimeKey) {
     when (returnType) {
-        "Z" -> returnEarly(false)
-        "I" -> returnEarly(0)
+        "Z", "I" -> returnEarlyWhenEnabled(key, "const/4 t0, 0x0\nreturn t0")
         else -> throw PatchException("$definingClass->$name returns $returnType; only Z and I can be zeroed")
     }
 }
 
-// ── Content-scan stubs ───────────────────────────────────────────────────────
+internal fun MutableMethod.returnNullWhenEnabled(key: RuntimeKey) {
+    returnEarlyWhenEnabled(key, "const/4 t1, 0x0\nreturn-object t1")
+}
 
-/**
- * Scan every class passing [classGate] with [match] (class-level gate, cheap —
- * runs before any body is touched) and stub each method for which [match]
- * returns a [StubReturn]. Classes without hits are never made mutable.
- */
+internal fun MutableMethod.returnVoidWhenEnabled(key: RuntimeKey) {
+    returnEarlyWhenEnabled(key, "return-void")
+}
+
+internal fun MutableMethod.returnStringWhenEnabled(key: RuntimeKey, value: String) {
+    returnEarlyWhenEnabled(key, "const-string t1, ${smaliString(value)}\nreturn-object t1")
+}
+
+internal fun MutableMethod.returnRuntimeStringWhenEnabled(key: RuntimeKey, methodName: String) {
+    returnEarlyWhenEnabled(
+        key,
+        "invoke-static {}, $RUNTIME_CLASS->$methodName()Ljava/lang/String;\n" +
+            "move-result-object t1\nreturn-object t1",
+    )
+}
+
+internal fun MutableMethod.returnFieldWhenEnabled(key: RuntimeKey, field: String) {
+    returnEarlyWhenEnabled(key, "sget-object t1, $field\nreturn-object t1")
+}
+
+internal fun MutableMethod.returnEarlyWhenEnabled(key: RuntimeKey, stub: String) {
+    addInstructions(
+        0,
+        listOf(
+            "invoke-static {}, $RUNTIME_CLASS->${key.methodName}()Z",
+            "move-result t0",
+            "if-eqz t0, :morphe_original",
+            stub,
+            ":morphe_original",
+            "nop",
+        ).joinToString("\n"),
+    )
+}
+
+internal fun MutableMethod.hideViewAndReturnEarlyWhenEnabled(viewRegister: String, stub: String) {
+    addInstructions(
+        0,
+        listOf(
+            "invoke-static { $viewRegister }, $RUNTIME_CLASS->hidePromotionView(Landroid/view/View;)Z",
+            "move-result t0",
+            "if-eqz t0, :morphe_original",
+            stub,
+            ":morphe_original",
+            "nop",
+        ).joinToString("\n"),
+    )
+}
+
+internal fun MutableMethod.hideViewAt(index: Int, viewRegister: String) {
+    addInstructions(
+        index,
+        "invoke-static { $viewRegister }, $RUNTIME_CLASS->hidePromotionView(Landroid/view/View;)Z\n" +
+            "move-result t0",
+    )
+}
+
 internal fun stubMatches(
+    key: RuntimeKey,
     classGate: (ClassDef) -> Boolean,
     match: (ClassDef, Method) -> StubReturn?,
 ) {
@@ -80,12 +124,27 @@ internal fun stubMatches(
         stubs.forEach { (method, value) ->
             val mutableMethod = mutableClass.findMutableMethodOf(method)
             when (value) {
-                StubReturn.ZERO -> mutableMethod.returnZero()
-                StubReturn.NULL -> mutableMethod.returnEarly(null)
-                StubReturn.VOID -> mutableMethod.returnEarly()
+                StubReturn.ZERO -> mutableMethod.returnZeroWhenEnabled(key)
+                StubReturn.NULL -> mutableMethod.returnNullWhenEnabled(key)
+                StubReturn.VOID -> mutableMethod.returnVoidWhenEnabled(key)
             }
         }
     }
+}
+
+internal fun smaliString(value: String): String = buildString {
+    append('"')
+    value.forEach { char ->
+        when (char) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> append(char)
+        }
+    }
+    append('"')
 }
 
 // ── Instruction inspection (shared by the scan heuristics) ───────────────────
@@ -107,6 +166,14 @@ internal fun Method.referencesType(typeSuffix: String): Boolean {
         if (instruction.opcode != Opcode.CONST_CLASS) return@any false
         val ref = (instruction as ReferenceInstruction).reference as? TypeReference ?: return@any false
         ref.type.contains(typeSuffix)
+    }
+}
+
+internal fun Method.referencesField(definingClass: String, name: String): Boolean {
+    val impl = implementation ?: return false
+    return impl.instructions.any { instruction ->
+        val ref = (instruction as? ReferenceInstruction)?.reference as? FieldReference
+        ref != null && ref.definingClass == definingClass && ref.name == name
     }
 }
 

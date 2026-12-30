@@ -4,7 +4,7 @@
   "patches": [
     {
       "name": "Bypass Samsung Account provider checks",
-      "description": "Replaces com.osp.app.signin with com.notsamsung.dummy in dex and disables Samsung Account's signature-checked provider lookups, so login works on a re-signed build.",
+      "description": "Runtime-configurable Samsung Account package resolution and provider stubs for re-signed builds. The account switch may require an app restart.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -128,7 +128,7 @@
     },
     {
       "name": "Disable Samsung diagnostics",
-      "description": "Stops Samsung analytics and diagnostic telemetry from leaving the device: null-routes the Samsung Analytics (di.atlas.samsung.com) collector and no-ops the DiagMonAgent report writers. Events are no longer uploaded. No-ops on builds without these telemetry anchors.",
+      "description": "Adds runtime switches for the identified Samsung Atlas, DiagMon, Health/UEP, Firebase Messaging and OpenTelemetry/BWell senders on Health 7.1.4.003. Default-on; missing or drifted anchors no-op without affecting the other patches.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -252,7 +252,69 @@
     },
     {
       "name": "Hide home promotion panel",
-      "description": "Removes the Discover+ advertising card from the home screen by replicating the app's own offline early-exit in the promotion load path. No-ops on builds without the promotion package.",
+      "description": "Runtime-blocks the identified Home/Discover+ promotions, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. Missing or drifted anchors no-op on other builds.",
+      "default": true,
+      "category": null,
+      "compatiblePackages": [
+        {
+          "packageName": "com.sec.android.app.shealth",
+          "name": "Samsung Health",
+          "description": null,
+          "apkFileType": "APK",
+          "appIconColor": "#1DC9A0",
+          "signatures": null,
+          "formFactor": "MOBILE",
+          "targets": [
+            {
+              "version": "7.1.4.003",
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": 29,
+              "description": null
+            },
+            {
+              "version": "7.00.6.011",
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": null
+            },
+            {
+              "version": "7.00.0.107",
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": null
+            },
+            {
+              "version": "6.32.0.001",
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": null
+            },
+            {
+              "version": "6.31.3.013",
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": 29,
+              "description": null
+            },
+            {
+              "version": null,
+              "versionCodes": null,
+              "isExperimental": true,
+              "minSdk": null,
+              "description": "Unconfirmed build — not verified to work. Try it and please report back."
+            }
+          ]
+        }
+      ],
+      "options": []
+    },
+    {
+      "name": "Morphe runtime settings",
+      "description": "Adds a Patchs Morphe screen to Samsung Health settings with persistent runtime toggles.",
       "default": true,
       "category": null,
       "compatiblePackages": [
