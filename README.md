@@ -24,9 +24,9 @@ https://github.com/Soupolait/morphe-patches-samsung
 > Patches are **dex-only**. No apktool, resource decoding, PC, or Termux scripts are required. Samsung Health is ~300–340 MB; set **Process runtime** to **1280 MB** before patching on-device.
 
 > [!IMPORTANT]
-> Bundle **1.9.0** targets **Health 7.1.4.003** and is **desktop/static-verified only**; it still needs an on-device test. Watch4/7 synchronization is **not guaranteed**; root mount is the recommended candidate for the identified signature gates. See [Watch synchronization](#watch-synchronization).
+> The current development revision targets **Health 7.1.4.003** and is **desktop/static-verified only**; it still needs an on-device test. Watch4/7 and cloud synchronization are **not guaranteed**; root mount is the recommended candidate for the identified signature gates. See [Watch synchronization](#watch-synchronization).
 >
-> Development builds must be selected as the local `patches-1.9.0.mpp`. **Add to Morphe** serves the latest published bundle and does not necessarily contain a PR branch; check the version and download URL in `patches-bundle.json` before patching.
+> Development builds must be selected as the local `patches-*.mpp` built from the intended revision. **Add to Morphe** serves the latest published bundle and does not necessarily contain a PR branch; check the version and download URL in `patches-bundle.json` before patching.
 
 ## Who this is for
 
@@ -51,12 +51,12 @@ https://github.com/Soupolait/morphe-patches-samsung
 
 | 💊&nbsp;Patch | 📜&nbsp;Description | ⚙️&nbsp;Options |
 |----------|----------------|-----------|
-| [Bypass Samsung Account provider checks](#bypass-samsung-account-provider-checks) | Runtime-configurable Samsung Account package resolution and provider stubs for re-signed builds. The account switch may require an app restart. |  |
+| [Bypass Samsung Account provider checks](#bypass-samsung-account-provider-checks) | Runtime-configurable account provider stubs and interface package resolution. Real account, token and sync services are preserved; root mount is recommended. The account switch may require an app restart. |  |
 | [Disable Knox integrity checks](#disable-knox-integrity-checks) | Bypass Knox, root, warranty bit, and SAK checks so Samsung Health runs on Knox-tripped devices (0x1) without root. |  |
 | [Disable Samsung diagnostics](#disable-samsung-diagnostics) | Adds runtime switches for the identified Samsung Atlas, DiagMon, Health/UEP, Firebase Messaging and OpenTelemetry/BWell senders on Health 7.1.4.003. Default-on; missing or drifted anchors no-op without affecting the other patches. |  |
 | [Health data sharing on non-Samsung phones](#health-data-sharing-on-non-samsung-phones) | Lets Health data sharing open on non-Samsung phones: the sharing screens' device-maker checks read as Samsung while every other maker check is untouched, and Samsung's country check stays. No-op on Samsung phones and on builds where the sharing checks are absent or shaped differently. |  |
 | [Hide home promotion panel](#hide-home-promotion-panel) | Runtime-blocks the identified Home/Discover+ promotions, Promotions menu, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. Missing or drifted anchors no-op on other builds. |  |
-| [Morphe runtime settings](#morphe-runtime-settings) | Adds a Patchs Morphe row to Samsung Health settings with persistent runtime toggles. |  |
+| [Morphe runtime settings](#morphe-runtime-settings) | Adds a Patchs Morphe row to Samsung Health settings, opening a full-screen OneUI-style submenu with persistent runtime toggles. |  |
 | [Return to Health after browser sign-in](#return-to-health-after-browser-sign-in) | After you sign in through the browser tab, Health stays behind the tab until you close it. Brings Health back to the front as soon as the browser hands the result back, dismissing the tab. No-ops on builds where the sign-in hand-off is shaped differently. |  |
 
 </details>
@@ -71,12 +71,12 @@ Enable **Morphe runtime settings** when building the patched APK, then open:
 
 **Samsung Health → Settings → Patchs Morphe**
 
-The row is inserted at the top of the settings list and opens a persistent dialog with these switches:
+The row is inserted at the top of the settings list and opens a full-screen, OneUI-style submenu with a back button, scrollable rounded cards and one native switch per function:
 
 | Switch | Behavior when enabled |
 | :--- | :--- |
 | **Contournement Knox** | Conditional Knox/root/SAK/OOBE stubs |
-| **Contournement du compte Samsung** | Conditional account provider stubs and bidirectional package resolution |
+| **Contournement du compte Samsung** | Conditional provider stubs and interface-only package resolution; real account, token and sync services are preserved |
 | **Masquer les promotions (cartes et menu)** | Hides identified commercial views and the **Promotions** menu entry, and blocks their identified requests/responses |
 | **Bloquer les diagnostics Samsung** | Conditional Atlas and DiagMon blocks |
 | **Partage de données hors Samsung** | Conditional maker-check override only inside sharing screens |
@@ -107,13 +107,13 @@ The privacy switches target only the identified senders in this APK. They do **n
 ## Quick start
 
 1. Install [Morphe Manager](https://github.com/MorpheApp/morphe-manager/releases/latest).
-2. Select the **1.9.0 bundle built from this revision** (local `patches-1.9.0.mpp`, or a published 1.9.0 fork release). Do not assume [Add to Morphe](#add-to-morphe) contains an unpublished PR branch.
+2. Select the **bundle built from the intended revision** (local `patches-*.mpp`, or the corresponding fork release). Do not assume [Add to Morphe](#add-to-morphe) contains an unpublished PR branch.
 3. Set **Settings → Advanced → Process runtime** to **1280 MB**.
 4. Obtain a Samsung Health **7.1.4.003** APK.
 5. Enable the desired patches, including **Morphe runtime settings**.
 6. Choose the install mode **before patching**:
-   - **Standard:** patch, uninstall stock Health because of the signature mismatch, then install the patched APK. The identified Watch signature gates are expected to remain a problem.
-   - **Root mount (rooted device):** select **Root mount mode**, keep or install the exact stock 7.1.4.003 APK, patch in that mode, then tap **Mount**. This preserves the stock PackageManager identity and is the recommended Watch candidate.
+   - **Standard:** patch, uninstall stock Health because of the signature mismatch, then install the patched APK. Samsung Account services and the identified Watch signature gates can reject the re-signed package.
+   - **Root mount (rooted device):** select **Root mount mode**, keep or install the exact stock 7.1.4.003 APK, patch in that mode, then tap **Mount**. This preserves the stock PackageManager identity and is the recommended candidate for cloud and Watch synchronization.
 7. Open **Health → Settings → Patchs Morphe** (at the top of the list) to change runtime options.
 
 Morphe's default keystore is sufficient; no custom JKS is required. Turn off Health auto-update after installation. A standard patched APK cannot be converted to root mount afterwards: patch again in root mount mode.
@@ -126,9 +126,11 @@ Stable Knox/SAK fingerprints and content-scanned OOBE/root gates are guarded by 
 
 ### Bypass Samsung Account provider checks
 
-Provider gates and account-ID fetches are conditional. Samsung Account strings are resolved at runtime in both directions between `com.osp.app.signin` and `com.notsamsung.dummy`; the DEX is not permanently rewritten. This preserves the browser sign-in path used by earlier bundles while allowing the account option to be changed.
+Provider gates and account-ID fetches are conditional. Interface intents resolve Samsung Account strings at runtime in both directions between `com.osp.app.signin` and `com.notsamsung.dummy`; the DEX is not permanently rewritten.
 
-Sync-adapter XML can still reference `com.osp.app.signin`. No manifest or resource patch is reintroduced because resource decoding can OOM on this APK.
+The resolver no longer touches privileged Health account/configuration classes, Samsung Mobile Service, or server-side account/token/sync classes. This preserves the real Android account type and the explicit ODC service binding to `com.osp.app.signin/com.msc.sa.service.RequestService`. The previous global rewrite sent that binding to the nonexistent dummy package and could produce sync error `-4`, displayed as « Service unavailable ».
+
+Real Samsung services can still enforce the stock application signature. **Root mount is therefore recommended for cloud synchronization**; preserving the real package strings is a static fix, not a device-level guarantee. Sync-adapter XML can still reference `com.osp.app.signin`. No manifest or resource patch is reintroduced because resource decoding can OOM on this APK.
 
 ### Health data sharing on non-Samsung phones
 
@@ -154,7 +156,13 @@ Use root mount mode **before patching**, keep the exact stock **7.1.4.003** unde
 
 ### « Patchs Morphe » is missing
 
-Confirm that the installed APK was built with the **1.9.0** bundle and **Morphe runtime settings**, not the upstream 1.8.0 bundle cached by Morphe Manager. The entry is a row at the **top** of Health settings, not a floating button. Rebuild/reinstall from the intended bundle and send the Morphe patch log if it is still absent; desktop verification cannot prove what is installed on a phone.
+Confirm that the installed APK was built with the intended bundle and **Morphe runtime settings**, not an older bundle cached by Morphe Manager. The entry is a row at the **top** of Health settings, not a floating button. Rebuild/reinstall from the intended bundle and send the Morphe patch log if it is still absent; desktop verification cannot prove what is installed on a phone.
+
+### « Service inaccessible » during backup or synchronization
+
+Use a bundle containing the account-sync fix and select **root mount** before patching. Keep the exact stock 7.1.4.003 APK underneath and sign in with the real Samsung Account. The fix preserves the real account type and ODC/token service paths; it does not bypass Samsung's server-side or signature checks.
+
+If the error persists, provide logcat around `SHEALTH#HomeSyncNowHelper`, `SyncStatusListener`, `Health.Server.Data`, `Server.Account.TokenManager` and `SamsungAccountOdcConnection`, together with the install mode and enabled Morphe switches. The message is a fallback for several unhandled nonzero sync codes, so the text alone does not identify the failing service.
 
 ### Morphe runs out of memory
 
@@ -172,16 +180,19 @@ Check that the corresponding runtime switch is enabled and restart the screen. T
 
 ## Verification
 
-The current 1.9.0 revision passed sequentially:
+The current development revision passed sequentially:
 
-- **34 unit tests** with `python3 -m unittest discover -s scripts/tests`;
+- **41 unit tests** with `python3 -m unittest discover -s scripts/tests`;
 - `:patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**;
-- stock-APK preflight on 7.1.4.003 — **PASS**, all hard checks OK;
-- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, **77 classes changed**, completed in **60.2 s with exit code 0**;
+- stock-APK preflight on 7.1.4.003 — **PASS**, all hard checks OK, including **20 required account/sync anchors**;
+- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, **65 classes changed**, completed in **61.1 s with exit code 0**;
 - `dexdump/d8` verification of 11 DEX files, cross-DEX hierarchy checks, signed APK verification, and direct `apksigner verify` (v2 Morphe signature);
-- `scripts/verify_patched.py` — **PASS**, including the settings row at `A1()` entry, five menu visibility gateways, no stock `setVisible` left in those menu methods, and all previous runtime guards.
+- `scripts/verify_patched.py` — **PASS**, including 20 preserved account/sync anchors, **28 interface resolver calls**, the settings row at `A1()` entry, the full-screen switch submenu, five menu visibility gateways, and all previous runtime guards;
+- targeted stock-versus-patched disassembly diffs — **empty** for `SamsungAccountOdcConnection` and its inner classes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter`, and `SeMobileServiceBindManager$ServiceHandler`.
 
-These are **desktop/static checks only**. Launch, the visible settings row, account login, cloud restore, purchases, runtime switching on a real device, and Watch synchronization still need device testing.
+The verified local bundle was `patches-1.0.0.mpp`; this branch artifact is **not** the already published `v1.0.0` release. Select the bundle built from the intended revision rather than relying on its local version number.
+
+These are **desktop/static checks only**. The settings row was confirmed on a device in an earlier iteration, but that does not validate this APK. The new full-screen submenu, its nine switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, and Watch synchronization still need device testing.
 
 ## Building
 

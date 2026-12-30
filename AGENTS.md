@@ -12,16 +12,17 @@ Read [FEASIBILITY.md](FEASIBILITY.md) for the root-cause study, exact coverage a
 
 ## Current verification status
 
-The current 1.9.0 revision has passed, sequentially:
+The current development revision has passed, sequentially:
 
-1. `python3 -m unittest discover -s scripts/tests` — 34 tests.
-2. `./gradlew :patches:buildAndroid generatePatchesList` — bundle 1.9.0.
-3. Stock APK preflight on 7.1.4.003 — all hard checks passed.
-4. Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, 77 classes changed, signed APK, exit code 0 in 60.2 s.
+1. `python3 -m unittest discover -s scripts/tests` — 41 tests.
+2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, local bundle `patches-1.0.0.mpp`.
+3. Stock APK preflight on 7.1.4.003 — all hard checks passed, including 20 required account/sync anchors.
+4. Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, 65 classes changed, signed APK, exit code 0 in 61.1 s.
 5. Morphe/SDK verification — 11 DEX files passed `dexdump/d8`, cross-DEX hierarchy checks and final APK verification; direct `apksigner verify` also passed (v2 Morphe signature).
-6. `scripts/verify_patched.py` on that APK — all identified runtime guards passed, including the settings-row position and five menu gateways.
+6. `scripts/verify_patched.py` on that APK — all identified runtime guards passed, including 20 preserved account/sync anchors, 28 interface resolver calls, the settings-row position, the full-screen switch submenu and five menu gateways.
+7. Targeted stock-versus-patched disassembly diffs were empty for `SamsungAccountOdcConnection` and its inner classes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter`, and `SeMobileServiceBindManager$ServiceHandler`.
 
-An earlier 3 Go-heap run was killed with 137 during final APK verification; do not use that artifact or report it as the final result. This is **desktop/static verification only** for 1.9.0. Earlier user screenshots reported the old missing settings row and Promotions menu, but they are not validation of this revision. Do not claim launch, login, cloud sync, runtime switching or Watch sync is device-verified.
+The local `patches-1.0.0.mpp` is a branch artifact and is **not** the published `v1.0.0` release; do not identify artifacts by that local version number alone. An earlier 3 Go-heap run was killed with 137 during final APK verification; do not use that artifact or report it as the final result. This is **desktop/static verification only**. The settings row was device-confirmed in an earlier iteration, but do not claim the final APK's launch, full-screen submenu, switches, login, cloud sync, runtime switching or Watch sync is device-verified.
 
 ## Repository layout
 
@@ -65,7 +66,7 @@ scripts/
 
 ## Runtime architecture
 
-`RuntimeSettingsPatch.kt` packages `extensions/shealth.mpe` and injects `MorpheSettings.createItem(Activity)` at index 0 of `HomeSettingsMainActivity.A1()`, before Samsung reuses the physical `p0` register. The proxy-backed row opens **Patchs Morphe** at the top of the settings list; there is no `onCreate` hook or floating button. No Samsung resource decoding or new activity/layout is used.
+`RuntimeSettingsPatch.kt` packages `extensions/shealth.mpe` and injects `MorpheSettings.createItem(Activity)` at index 0 of `HomeSettingsMainActivity.A1()`, before Samsung reuses the physical `p0` register. The proxy-backed row opens **Patchs Morphe** at the top of the settings list; there is no `onCreate` hook or floating button. The row opens a full-screen `Dialog` with a back arrow, large title, `ScrollView`, rounded cards, nine native switches and bulk enable/disable actions. No Samsung resource decoding, new activity, manifest entry or Samsung layout is used.
 
 `MorpheRuntime.java` stores private persistent preferences in `app.bigyank.morphe.preferences`. Defaults are `true`. It provides nine getters used by injected bytecode:
 
@@ -109,10 +110,18 @@ The old `onCreate` return hook and an `A1()` end hook could pass a reused physic
 
 `replaceInstructions(index, smali)` removes as many original instructions as the replacement contains. A three-line resolver therefore used to delete two neighboring instructions. `SigninPackageReplacer.kt` now calls `removeInstruction(index)` exactly once, then `addInstructions(index, smali)`, processing sites in descending order. Preserve this pattern and the regression test.
 
+### Account and cloud-sync preservation
+
+The old global account transformer rewrote `SamsungAccountOdcConnection.bindService()` from `com.osp.app.signin` to nonexistent `com.notsamsung.dummy`, while retaining `com.msc.sa.service.RequestService`; it also rewrote Android account-type and Samsung Mobile Service paths. Account/token failures can surface as sync error `-4`, displayed by `HomeSyncNowHelper` as « Service unavailable ». Sync code `0` does not display that error.
+
+`SigninPackageReplacer.kt` now excludes privileged Health account/configuration classes, Samsung Mobile Service, server account/token/sync classes, and the explicitly listed account classes/method from dummy substitution. Interface intents retain bidirectional runtime resolution. Preflight and final verification require 20 account/sync anchors; final verification rejects any resolver or dummy literal in protected methods and requires the real ODC package, explicit `Intent.setClassName` and `Context.bindService`. The final APK has 28 interface resolver calls in 25 methods; four calls in `SHealthAccountManager.initializeHealthAccount()` explain the difference. Do not « fix » that count.
+
+Root mount remains recommended because real Samsung services can enforce the stock application signature. Preserving real strings and identical targeted disassembly is a static fix, not a server, login, cloud-sync or Watch guarantee.
+
 ## Bytecode rules
 
 - Use the conditional helpers in `BytecodeStubUtils.kt`; do not restore unconditional `returnEarly`, permanent `.invalid` host rewriting or global account-string replacement.
-- Account strings resolve bidirectionally at runtime. Original strings can remain in the DEX; verification counts `resolveAccountString` calls instead of requiring their absence.
+- Account strings resolve bidirectionally at runtime only outside the preserved real-account/sync scope. Original strings can remain in the DEX; verification counts `resolveAccountString` calls instead of requiring their absence, and separately rejects resolvers in protected methods.
 - Health sharing keeps the original `move-result` and inserts the conditional override after it. A `move-result` must remain paired with its invoke.
 - Sign-in return branches to the stock `finish()` when disabled. Keep one register category per role and verify every branch target.
 - Promotion activity hooks run after `invoke-super`. `HomeSecondWebViewActivity` inherits `HomeSimpleWebViewActivity.onCreate`; its parent hook is guarded by `instance-of` so other WebViews are unaffected.
@@ -145,7 +154,7 @@ python3 -m unittest discover -s scripts/tests
 python3 scripts/preflight_fingerprints.py --apk <stock.apk>
 java -Xmx2g -jar <morphe-desktop.jar> patch \
   --verify-with-sdk="$ANDROID_HOME" \
-  -p patches/build/libs/patches-1.9.0.mpp <stock.apk>
+  -p patches/build/libs/patches-*.mpp <stock.apk>
 python3 scripts/verify_patched.py --original <stock.apk> --patched <patched.apk>
 ```
 
@@ -158,4 +167,4 @@ Run heavy APK/Gradle processes sequentially. Stop Gradle/Kotlin daemons before M
 - Work only in the session's fork and task branch. Stage explicit source paths, never caches or build outputs.
 - Review `git status`, the complete diff and `git diff --check` before committing.
 - Push only to `origin` in `Soupolait/morphe-patches-samsung`; open a draft PR with verification and limitations.
-- A device test must separately cover launch, Knox/account toggles, login, home refresh/reinflation, each privacy switch, sharing, browser return and the specific wearable model. Report model, Android version, Knox state and Health version.
+- A device test must separately cover launch, the full-screen submenu/back button/all nine switches/bulk actions, Knox/account toggles, real Samsung Account login, cloud backup/sync with exact stock 7.1.4.003 under root mount, home refresh/reinflation, each privacy switch, sharing, browser return and the specific wearable model. Report model, Android version, Knox state, install mode, enabled switches and Health version. If « Service unavailable » persists, collect logcat around `SHEALTH#HomeSyncNowHelper`, `SyncStatusListener`, `Health.Server.Data`, `Server.Account.TokenManager` and `SamsungAccountOdcConnection`.

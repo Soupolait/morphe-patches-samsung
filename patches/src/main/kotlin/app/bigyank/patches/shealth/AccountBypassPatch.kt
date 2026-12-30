@@ -17,8 +17,9 @@ import app.bigyank.patches.shared.Constants.COMPATIBILITY_SHEALTH
 @Suppress("unused")
 val bypassSamsungAccountSignatureCheckPatch = patch(
     name = "Bypass Samsung Account provider checks",
-    description = "Runtime-configurable Samsung Account package resolution and provider stubs for " +
-        "re-signed builds. The account switch may require an app restart.",
+    description = "Runtime-configurable account provider stubs and interface package resolution. " +
+        "Real account, token and sync services are preserved; root mount is recommended. " +
+        "The account switch may require an app restart.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_SHEALTH)

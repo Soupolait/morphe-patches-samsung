@@ -45,6 +45,72 @@ SHEALTH_DIR = REPO_ROOT / "patches/src/main/kotlin/app/bigyank/patches/shealth"
 FINGERPRINTS_KT = SHEALTH_DIR / "Fingerprints.kt"
 CONSTANTS_KT = REPO_ROOT / "patches/src/main/kotlin/app/bigyank/patches/shared/Constants.kt"
 
+REAL_ACCOUNT_CLASS_PREFIXES = (
+    "Lcom/samsung/android/sdk/healthdata/privileged/",
+    "Lcom/samsung/android/sdk/mobileservice/",
+    "Lcom/samsung/android/service/health/server/",
+)
+REAL_ACCOUNT_CLASSES = {
+    "Lcom/samsung/android/service/health/status/SamsungAccountValidationReceiver;",
+    "Lcom/osp/app/signin/sasdk/common/Util;",
+}
+REAL_ACCOUNT_METHODS = {
+    "Lcom/osp/app/signin/sasdk/core/SaSDKManager;->makeConnectedServicesIntent",
+}
+ACCOUNT_SYNC_REQUIRED_METHODS = {
+    "Lcom/samsung/android/sdk/healthdata/privileged/config/DataConfig;": {"initWithContext"},
+    "Lcom/samsung/android/sdk/healthdata/privileged/samsungaccount/SamsungAccountConstants;": {
+        "getDefaultAccountType",
+        "initializeHealthAccount",
+    },
+    "Lcom/samsung/android/sdk/healthdata/privileged/samsungaccount/SamsungAccountUtils;": {
+        "getAccount",
+        "getSamsungAccountType",
+        "isDeviceSignInSamsungAccount",
+    },
+    "Lcom/samsung/android/sdk/mobileservice/SeMobileServiceBindManager;": {
+        "getSaCommonServiceHandler",
+        "getSamsungAccountPackageName",
+        "getAuthServiceHandler",
+        "getPlaceServiceHandler",
+        "getProfileServiceHandler",
+    },
+    "Lcom/samsung/android/service/health/server/SyncHelper;": {
+        "performSync",
+        "validateAccountAndCheckUserIdChanged",
+    },
+    "Lcom/samsung/android/service/health/server/account/AccountType;": {"getAccountType"},
+    "Lcom/samsung/android/service/health/server/account/SHealthAccountManager;": {
+        "initializeHealthAccount",
+        "rxSamsungAccountInfo",
+    },
+    "Lcom/samsung/android/service/health/server/account/RxOdcSamsungAccount;": {"requestToken"},
+    "Lcom/samsung/android/service/health/server/account/SamsungAccountOdcConnection;": {
+        "bindService",
+        "requestToken",
+    },
+    "Lcom/samsung/android/service/health/server/account/SamsungAccountUserTokenManager;": {
+        "requestAccessToken",
+    },
+}
+
+
+def is_real_account_method(class_type: str, method_name: str) -> bool:
+    return (
+        class_type in REAL_ACCOUNT_CLASSES
+        or class_type.startswith(REAL_ACCOUNT_CLASS_PREFIXES)
+        or f"{class_type}->{method_name}" in REAL_ACCOUNT_METHODS
+    )
+
+
+def missing_account_sync_methods(index: dict) -> list[str]:
+    return [
+        f"{class_type}->{method_name}"
+        for class_type, method_names in ACCOUNT_SYNC_REQUIRED_METHODS.items()
+        for method_name in sorted(method_names)
+        if not any(m.name == method_name for m in index.get(class_type, []))
+    ]
+
 # dexlib2 AccessFlags bits — fingerprint flags must be a subset of the method's.
 ACCESS_FLAG_BITS = {
     "PUBLIC": 0x1,
@@ -587,6 +653,25 @@ def run_heuristics(index: dict, dex_buffers: list[bytes]) -> list[dict]:
     # hits Samsung Account's provider and login breaks (only visible on device).
     # 6.x builds have their own getSamsungAccountId redirect — not required there.
     hits("account_provider_fetch", len(found), found, required=not six_x_redirect)
+
+    missing_sync_methods = missing_account_sync_methods(index)
+    sync_method_count = sum(map(len, ACCOUNT_SYNC_REQUIRED_METHODS.values()))
+    sync_methods_required = not six_x_redirect
+    if not sync_methods_required:
+        sync_status = "INFO"
+    elif missing_sync_methods:
+        sync_status = "NO_TARGET"
+    else:
+        sync_status = "OK"
+    results.append(
+        {
+            "heuristic": "account_sync_anchors",
+            "required": sync_methods_required,
+            "hits": sync_method_count - len(missing_sync_methods),
+            "classes": missing_sync_methods,
+            "status": sync_status,
+        }
+    )
 
     # PromotionPanelStubber.kt — Discover+ ad card display path
     # (stable log tag; names/continuation/Unit are obfuscated per build)
