@@ -1,6 +1,6 @@
 {
   "NOTE": "Do NOT manually edit this file. This file is automatically updated when semantic release (release.yml) runs. Manually editing this file can break your releases and break third party tools that use this file. If you are not using semantic release, then on every release regenerate this file by running \"./gradlew generatePatchesList\" and commit patches-list.json with patches-bundle.json",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "patches": [
     {
       "name": "Bypass Samsung Account provider checks",
@@ -252,7 +252,7 @@
     },
     {
       "name": "Hide home promotion panel",
-      "description": "Runtime-blocks the identified Home/Discover+ promotions, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. Missing or drifted anchors no-op on other builds.",
+      "description": "Runtime-blocks the identified Home/Discover+ promotions, Promotions menu, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. Missing or drifted anchors no-op on other builds.",
       "default": true,
       "category": null,
       "compatiblePackages": [
@@ -314,7 +314,7 @@
     },
     {
       "name": "Morphe runtime settings",
-      "description": "Adds a Patchs Morphe screen to Samsung Health settings with persistent runtime toggles.",
+      "description": "Adds a Patchs Morphe row to Samsung Health settings with persistent runtime toggles.",
       "default": true,
       "category": null,
       "compatiblePackages": [

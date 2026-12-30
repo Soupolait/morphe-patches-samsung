@@ -14,12 +14,12 @@ group = "app.bigyank"
 
 patches {
     about {
-        name = "Bigyank Samsung Patches"
+        name = "Soupolait - Samsung Health"
         description = "Morphe patches for Samsung Health on Knox-tripped Galaxy devices"
-        source = "git@github.com:bigyank/morphe-patches-samsung.git"
-        author = "bigyank"
-        contact = "https://github.com/bigyank/morphe-patches-samsung/issues"
-        website = "https://github.com/bigyank/morphe-patches-samsung"
+        source = "git@github.com:Soupolait/morphe-patches-samsung.git"
+        author = "Soupolait"
+        contact = "https://github.com/Soupolait/morphe-patches-samsung/issues"
+        website = "https://github.com/Soupolait/morphe-patches-samsung"
         license = "GPLv3"
     }
 }

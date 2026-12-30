@@ -2,19 +2,15 @@ package app.bigyank.extension.shealth;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.graphics.Color;
-import android.view.Gravity;
+import android.util.TypedValue;
+import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
-import java.util.Map;
-import java.util.WeakHashMap;
+import java.lang.reflect.Proxy;
 
 public final class MorpheSettings {
-    private static final String BUTTON_TAG = "app.bigyank.morphe.settings_BUTTON";
-    private static final Map<Activity, Button> BUTTONS = new WeakHashMap<>();
-
     private static final String[] KEYS = {
             MorpheRuntime.KEY_KNOX,
             MorpheRuntime.KEY_ACCOUNT,
@@ -30,7 +26,7 @@ public final class MorpheSettings {
     private static final String[] LABELS = {
             "Contournement Knox",
             "Contournement du compte Samsung",
-            "Masquer les promotions",
+            "Masquer les promotions (cartes et menu)",
             "Bloquer les diagnostics Samsung",
             "Partage de données hors Samsung",
             "Retour après la connexion Web",
@@ -42,31 +38,81 @@ public final class MorpheSettings {
     private MorpheSettings() {
     }
 
-    public static void install(Activity activity) {
+    public static Object createItem(Activity activity) {
         MorpheRuntime.initialize(activity);
-        if (BUTTONS.get(activity) != null) {
-            return;
+        Class<?> settingInterface;
+        try {
+            settingInterface = Class.forName("bnx");
+        } catch (ClassNotFoundException error) {
+            throw new IllegalStateException("Samsung Health settings interface is unavailable", error);
+        }
+        return Proxy.newProxyInstance(
+                settingInterface.getClassLoader(),
+                new Class<?>[]{settingInterface},
+                (proxy, method, args) -> {
+                    if (method.getDeclaringClass() == Object.class) {
+                        switch (method.getName()) {
+                            case "toString":
+                                return "Patchs Morphe";
+                            case "hashCode":
+                                return System.identityHashCode(proxy);
+                            case "equals":
+                                return proxy == args[0];
+                            default:
+                                return null;
+                        }
+                    }
+                    Class<?> returnType = method.getReturnType();
+                    if (returnType == View.class) {
+                        return createRow(activity);
+                    }
+                    if (returnType == Boolean.TYPE) {
+                        return true;
+                    }
+                    if (returnType == Void.TYPE) {
+                        return null;
+                    }
+                    if (returnType.isEnum()) {
+                        return returnType.getField("ITEM").get(null);
+                    }
+                    return null;
+                });
+    }
+
+    private static View createRow(Activity activity) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        int horizontal = dp(activity, 20);
+        row.setPadding(horizontal, dp(activity, 12), horizontal, dp(activity, 12));
+        row.setMinimumHeight(dp(activity, 56));
+        row.setClickable(true);
+        row.setFocusable(true);
+        TypedValue background = new TypedValue();
+        if (activity.getTheme().resolveAttribute(
+                android.R.attr.selectableItemBackground, background, true)) {
+            row.setBackgroundResource(background.resourceId);
         }
 
-        Button button = new Button(activity);
-        button.setText("Patchs Morphe");
-        button.setTag(BUTTON_TAG);
-        button.setAllCaps(false);
-        button.setTextColor(Color.WHITE);
-        button.setBackgroundColor(Color.DKGRAY);
-        button.setElevation(12f);
-        int horizontal = dp(activity, 20);
-        int vertical = dp(activity, 10);
-        button.setPadding(horizontal, vertical, horizontal, vertical);
-        button.setOnClickListener(view -> show(activity));
+        TextView title = new TextView(activity);
+        title.setText("Patchs Morphe");
+        title.setTextSize(16);
+        row.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        layout.topMargin = dp(activity, 72);
-        activity.addContentView(button, layout);
-        BUTTONS.put(activity, button);
+        TextView summary = new TextView(activity);
+        summary.setText("Activer ou désactiver les patchs à chaud");
+        summary.setTextSize(13);
+        LinearLayout.LayoutParams summaryLayout = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        summaryLayout.topMargin = dp(activity, 2);
+        row.addView(summary, summaryLayout);
+        row.setOnClickListener(view -> show(activity));
+        return row;
     }
 
     private static void show(Activity activity) {

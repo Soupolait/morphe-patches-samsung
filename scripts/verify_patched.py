@@ -37,6 +37,9 @@ ACCOUNT_SOURCE = "SamsungAccountDataSourceImpl"
 PROMOTION_TAG = "SHEALTH#PromotionDiscoverCardViewModel"
 RUNTIME_CLASS = "Lapp/bigyank/extension/shealth/MorpheRuntime;"
 SETTINGS_CLASS = "Lapp/bigyank/extension/shealth/MorpheSettings;"
+SETTINGS_ACTIVITY = "Lcom/samsung/android/app/shealth/home/settings/HomeSettingsMainActivity;"
+DASHBOARD_FRAGMENT = "Lcom/samsung/android/app/shealth/app/DashboardFragment;"
+PROMOTION_MENU_ID = 0x7F0A10DB
 DIAGMON_AUTHORITY = "com.sec.android.log.diagmonagent"
 SHARE_LOG = "isHealthSharingAvailable: Not Samsung Device"
 BUILD_MANUFACTURER = "Landroid/os/Build;->MANUFACTURER"
@@ -306,6 +309,121 @@ def promotion_display_path(index: dict) -> tuple[bool, str]:
 
 def _method(index: dict, cls: str, name: str) -> DexMethod | None:
     return next((m for m in index.get(cls, []) if m.name == name), None)
+
+
+def settings_row_hook(index: dict) -> tuple[bool, str]:
+    candidates = [
+        m
+        for m in index.get(SETTINGS_ACTIVITY, [])
+        if m.descriptor == "()V"
+        and not m.access_flags & STATIC
+        and method_references(m, "ArrayList", "addAll")
+        and any(
+            SETTINGS_ACTIVITY + "->b" in (ins.get_output() or "")
+            for ins in instructions_of(m)
+        )
+    ]
+    if not candidates:
+        return False, "settings list builder not found"
+    for meth in candidates:
+        body = instructions_of(meth)
+        if not body or "MorpheSettings;->createItem(Landroid/app/Activity;)Ljava/lang/Object;" not in (
+            body[0].get_output() or ""
+        ):
+            continue
+        prefix = body[:8]
+        names = [ins.get_name() for ins in prefix]
+        outputs = [ins.get_output() or "" for ins in prefix]
+        if names != [
+            "invoke-static",
+            "move-result-object",
+            "check-cast",
+            "new-instance",
+            "invoke-direct",
+            "iget-object",
+            "invoke-virtual",
+            "move-result",
+        ]:
+            continue
+        if "Lbnx;" not in outputs[2] or "Ljnx;" not in outputs[3]:
+            continue
+        if "Ljnx;-><init>(Lbnx;)V" not in outputs[4] or SETTINGS_ACTIVITY + "->b" not in outputs[5]:
+            continue
+        return True, f"{meth.name}() adds the Morphe row at method entry with a valid activity register"
+    return False, "createItem is absent, malformed, or placed after the activity register has been reused"
+
+
+def promotion_menu_hooks(index: dict) -> tuple[bool, str]:
+    methods = index.get(DASHBOARD_FRAGMENT, [])
+    prepare = next(
+        (
+            m
+            for m in methods
+            if m.name == "onPrepareOptionsMenu"
+            and m.descriptor == "(Landroid/view/Menu;)V"
+            and not m.access_flags & STATIC
+        ),
+        None,
+    )
+    inflate = next(
+        (
+            m
+            for m in methods
+            if m.descriptor.replace(" ", "") == "(Landroid/view/Menu;Landroid/view/MenuInflater;)V"
+            and not m.access_flags & STATIC
+            and any("inflateCommonDashboardMenu()" in s for s in method_strings(m))
+        ),
+        None,
+    )
+    if prepare is None or inflate is None:
+        return False, "dashboard menu creation/prepare anchors not found"
+    gateway_calls = sum(
+        1
+        for meth in (prepare, inflate)
+        for ins in instructions_of(meth)
+        if "MorpheRuntime;->setMenuItemVisibility(Landroid/view/MenuItem;Z)V" in (
+            (ins.get_output() or "").replace(" ", "")
+        )
+    )
+    stock_calls = [
+        meth.name
+        for meth in (prepare, inflate)
+        if method_references(meth, "MenuItem", "setVisible")
+    ]
+    prepare_body = instructions_of(prepare)
+    update_indices = [
+        i
+        for i, ins in enumerate(prepare_body)
+        if "MorpheRuntime;->updatePromotionMenuItem(Landroid/view/MenuItem;)V" in (ins.get_output() or "")
+    ]
+    super_indices = [i for i, ins in enumerate(prepare_body) if ins.get_name() == "invoke-super"]
+    super_registers = registers(prepare_body[super_indices[-1]].get_output() or "") if super_indices else []
+    find_indices = [
+        i
+        for i, ins in enumerate(prepare_body)
+        if "Landroid/view/Menu;->findItem(I)" in (ins.get_output() or "")
+    ]
+    menu_register_ok = bool(update_indices) and len(super_registers) >= 2 and any(
+        super_indices[-1] < i < update_indices[-1]
+        and (regs := registers(prepare_body[i].get_output() or ""))
+        and regs[0] == super_registers[1]
+        for i in find_indices
+    )
+    menu_id_present = any(
+        ins.get_name().startswith("const")
+        and (
+            str(PROMOTION_MENU_ID) in (ins.get_output() or "")
+            or hex(PROMOTION_MENU_ID) in (ins.get_output() or "")
+        )
+        for ins in prepare_body
+    )
+    update_ok = bool(update_indices) and bool(super_indices) and update_indices[-1] > super_indices[-1]
+    ok = gateway_calls >= 2 and not stock_calls and update_ok and menu_register_ok and menu_id_present
+    detail = (
+        f"visibility gateway calls={gateway_calls}, stock calls={stock_calls}, "
+        f"prepare update={update_ok}, menu register={menu_register_ok}, menu id={menu_id_present}"
+    )
+    return ok, detail
 
 
 def promotion_surface_hooks(index: dict) -> tuple[bool, str]:
@@ -683,16 +801,24 @@ def main() -> int:
         hard_fail.append("account_runtime_resolver")
 
     missing_keys = [key for key in RUNTIME_KEYS if runtime_call_hits(patched_index, key) == 0]
-    settings_count = runtime_call_hits(patched_index, "install", SETTINGS_CLASS)
-    runtime_ok = not missing_keys and settings_count > 0
-    print(f"Runtime settings: {'OK' if runtime_ok else 'FAIL'} — install calls={settings_count}, missing keys={missing_keys}")
+    settings_count = runtime_call_hits(patched_index, "createItem", SETTINGS_CLASS)
+    settings_ok, settings_detail = settings_row_hook(patched_index)
+    runtime_ok = not missing_keys and settings_count > 0 and settings_ok
+    print(
+        f"Runtime settings: {'OK' if runtime_ok else 'FAIL'} — createItem calls={settings_count}, "
+        f"{settings_detail}; missing keys={missing_keys}"
+    )
     if not runtime_ok:
         hard_fail.append("runtime_settings")
 
     promo_ok, promo_detail = promotion_display_path(patched_index)
     surfaces_ok, surfaces_detail = promotion_surface_hooks(patched_index)
-    promotions_ok = promo_ok and surfaces_ok
-    print(f"Promotions: {'OK' if promotions_ok else 'FAIL'} — {promo_detail}; {surfaces_detail}")
+    menu_ok, menu_detail = promotion_menu_hooks(patched_index)
+    promotions_ok = promo_ok and surfaces_ok and menu_ok
+    print(
+        f"Promotions: {'OK' if promotions_ok else 'FAIL'} — {promo_detail}; {surfaces_detail}; "
+        f"menu: {menu_detail}"
+    )
     if not promotions_ok:
         hard_fail.append("promotion_runtime_hooks")
 
@@ -725,9 +851,15 @@ def main() -> int:
         "account_runtime_resolvers": resolver_count,
         "signin_const_strings_retained": signin_count,
         "dummy_const_strings": dummy_count,
-        "runtime_settings": {"ok": runtime_ok, "install_calls": settings_count, "missing_keys": missing_keys},
+        "runtime_settings": {
+            "ok": runtime_ok,
+            "create_item_calls": settings_count,
+            "detail": settings_detail,
+            "missing_keys": missing_keys,
+        },
         "promotion_display_path": {"ok": promo_ok, "detail": promo_detail},
         "promotion_surface_hooks": {"ok": surfaces_ok, "detail": surfaces_detail},
+        "promotion_menu_hooks": {"ok": menu_ok, "detail": menu_detail},
         "telemetry": {name: {"ok": ok, "detail": detail} for name, (ok, detail) in diagnostic_checks.items()},
         "health_sharing_forced": {"ok": share_ok, "detail": share_detail},
         "signin_return_refront": {"ok": return_ok, "detail": return_detail},

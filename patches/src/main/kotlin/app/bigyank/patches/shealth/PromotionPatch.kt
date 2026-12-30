@@ -12,8 +12,8 @@ import app.bigyank.patches.shared.Constants.COMPATIBILITY_SHEALTH
 @Suppress("unused")
 val hideHomePromotionPanelPatch = patch(
     name = "Hide home promotion panel",
-    description = "Runtime-blocks the identified Home/Discover+ promotions, Calm Premium and coupon " +
-        "surfaces on Health 7.1.4.003, including view reinflation and network responses. " +
+    description = "Runtime-blocks the identified Home/Discover+ promotions, Promotions menu, Calm Premium " +
+        "and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. " +
         "Missing or drifted anchors no-op on other builds.",
     default = true,
 ) {

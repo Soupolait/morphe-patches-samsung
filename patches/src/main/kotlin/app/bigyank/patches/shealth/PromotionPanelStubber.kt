@@ -1,6 +1,7 @@
 package app.bigyank.patches.shealth
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.removeInstruction
 import app.morphe.patcher.patch.classDefByOrNull
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
@@ -9,6 +10,7 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -24,6 +26,8 @@ private const val DISCOVER_BASE_CARD_VIEW = "Lcom/samsung/android/app/shealth/ho
 private const val CALM_CARD_VIEW = "Lcom/samsung/android/app/shealth/tracker/mindfulness/main/views/MoodCalmSubscriptionCard;"
 private const val COUPON_CARD_VIEW = "Lcom/samsung/android/app/shealth/tracker/medication/ui/widget/MedicationCouponCardView;"
 private const val COUPON_ACTIVITY = "Lcom/samsung/android/app/shealth/tracker/medication/ui/views/coupon/MedicationCouponActivity;"
+private const val DASHBOARD_FRAGMENT = "Lcom/samsung/android/app/shealth/app/DashboardFragment;"
+private const val PROMOTION_MENU_ITEM_ID = 0x7f0a10db
 private val PROMOTION_ACTIVITIES = listOf(
     "Lcom/samsung/android/app/shealth/home/promotion/HomeEventTabActivity;",
     "Lcom/samsung/android/app/shealth/home/promotion/HomePromotionDetailActivity;",
@@ -38,10 +42,91 @@ internal fun stubPromotionDisplayPath() {
     val homeHooks = stubHomePromotionPaths()
     val activityHooks = finishPromotionActivities()
     val entryPoints = stubCommercialEntryPoints()
+    val menuHooks = hidePromotionMenuItem()
     LOG.info(
         "Promotions: $loadPaths load paths, $viewHooks view groups, $homeHooks home paths, " +
-            "$activityHooks activities and $entryPoints entry points runtime-guarded",
+            "$activityHooks activities, $entryPoints entry points and $menuHooks menu hooks runtime-guarded",
     )
+}
+
+private fun hidePromotionMenuItem(): Int {
+    val dashboard = classDefByOrNull(DASHBOARD_FRAGMENT) ?: return 0
+    val menuMethods = dashboard.methods.filter { method ->
+        if (method.returnType != "V" || method.implementation == null ||
+            AccessFlags.STATIC.isSet(method.accessFlags)
+        ) {
+            return@filter false
+        }
+        val parameters = method.parameterTypes.map(CharSequence::toString)
+        val prepare = method.name == "onPrepareOptionsMenu" && parameters == listOf("Landroid/view/Menu;")
+        val inflate = parameters == listOf("Landroid/view/Menu;", "Landroid/view/MenuInflater;") &&
+            "inflateCommonDashboardMenu()" in method.stringConstants()
+        prepare || inflate
+    }
+    if (menuMethods.isEmpty()) return 0
+
+    val mutableClass = mutableClassDefBy(dashboard)
+    var hooked = 0
+    menuMethods.forEach { method ->
+        val mutableMethod = mutableClass.findMutableMethodOf(method)
+        val instructions = method.implementation!!.instructions.toList()
+        val visibilityCalls = instructions.mapIndexedNotNull { index, instruction ->
+            if (instruction.opcode != Opcode.INVOKE_INTERFACE) return@mapIndexedNotNull null
+            val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+            if (reference?.definingClass != "Landroid/view/MenuItem;" || reference.name != "setVisible" ||
+                reference.parameterTypes.map(CharSequence::toString) != listOf("Z")
+            ) {
+                return@mapIndexedNotNull null
+            }
+            if (instructions.getOrNull(index + 1)?.opcode == Opcode.MOVE_RESULT_OBJECT) {
+                return@mapIndexedNotNull null
+            }
+            index to (instruction as FiveRegisterInstruction)
+        }
+        visibilityCalls.asReversed().forEach { (index, invoke) ->
+            mutableMethod.removeInstruction(index)
+            mutableMethod.addInstructions(
+                index,
+                "invoke-static { v${invoke.registerC}, v${invoke.registerD} }, " +
+                    "$RUNTIME_CLASS->setMenuItemVisibility(Landroid/view/MenuItem;Z)V",
+            )
+            hooked++
+        }
+    }
+
+    val prepare = menuMethods.firstOrNull { it.name == "onPrepareOptionsMenu" } ?: return hooked
+    val instructions = prepare.implementation!!.instructions.toList()
+    val returns = instructions.mapIndexedNotNull { index, instruction ->
+        if (instruction.opcode == Opcode.RETURN_VOID) index else null
+    }
+    val superIndex = instructions.indexOfLast { instruction ->
+        if (instruction.opcode != Opcode.INVOKE_SUPER) return@indexOfLast false
+        val reference = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+        reference?.name == "onPrepareOptionsMenu"
+    }
+    val superCall = instructions.getOrNull(superIndex) as? FiveRegisterInstruction
+    val menuRegister = prepare.implementation!!.registerCount - 1
+    if (returns.size != 1 || superIndex != instructions.lastIndex - 1 ||
+        superCall?.registerD != menuRegister
+    ) {
+        LOG.warning("Promotions: dashboard menu register shape drifted; final visibility update skipped")
+        return hooked
+    }
+
+    val mutablePrepare = mutableClass.findMutableMethodOf(prepare)
+    returns.forEach { index ->
+        mutablePrepare.addInstructions(
+            index,
+            """
+                const t0, 0x${PROMOTION_MENU_ITEM_ID.toString(16)}
+                invoke-interface { v$menuRegister, t0 }, Landroid/view/Menu;->findItem(I)Landroid/view/MenuItem;
+                move-result-object t0
+                invoke-static { t0 }, $RUNTIME_CLASS->updatePromotionMenuItem(Landroid/view/MenuItem;)V
+            """.trimIndent(),
+        )
+        hooked++
+    }
+    return hooked
 }
 
 private fun stubDiscoverPromotionLoad(): Int {

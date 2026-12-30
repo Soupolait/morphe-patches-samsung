@@ -32,7 +32,7 @@ patches/src/main/kotlin/app/bigyank/patches/shealth/
 ├── DiagnosticsPatch.kt      # runtime Atlas/DiagMon/UEP/Firebase/OpenTelemetry guards
 ├── HealthSharingPatch.kt    # conditional sharing maker-check results
 ├── SignInReturnPatch.kt     # conditional browser sign-in re-front
-├── RuntimeSettingsPatch.kt  # settings-button injection and common extension
+├── RuntimeSettingsPatch.kt  # settings-row injection at A1() entry and common extension
 └── SigninPackageReplacer.kt # bidirectional runtime account-string resolver
 ```
 
@@ -52,7 +52,7 @@ The common `extensions/shealth.mpe` extension contains `MorpheRuntime` and `Morp
 
 Use the helpers in `BytecodeStubUtils.kt` for conditional returns and view hooks. Do not restore permanent host rewriting or global account-string replacement. `MutableMethod.replaceInstructions(index, smali)` removes as many original instructions as the replacement contains; when replacing one instruction with a larger block, call `removeInstruction(index)` once and then `addInstructions(index, smali)`. Insert multiple sites in descending index order.
 
-Keep temporary registers type-correct, preserve `move-result` pairing, and read back branch targets after patching. Knox/account targets fail loudly; promotion, diagnostics, sharing and sign-in return fail soft with a log message.
+Keep temporary registers type-correct, preserve `move-result` pairing, and read back branch targets after patching. Do not inject `p0` at a method return without checking whether Samsung reused its physical register: the settings row must remain at `A1()` index 0, as enforced by `settings_row_hook`. Knox/account targets fail loudly; promotion, diagnostics, sharing and sign-in return fail soft with a log message.
 
 Prefer **new fingerprints** for stable SDK methods; use **targeted dex scans** only for obfuscated app code (OOBE pattern established in `OobeKnoxStubber.kt`). Do not claim device support from a successful desktop build alone. Record desktop/static evidence separately from on-device results and document the Watch trusted-peer limitation when discussing sync.
 

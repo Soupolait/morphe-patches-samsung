@@ -6,22 +6,22 @@
 - Upstream reference: `bigyank/morphe-patches-samsung`; never push the task branch to upstream.
 - First target for the runtime promotion/privacy revision: **Samsung Health 7.1.4.003**, phone only.
 - Existing Morphe patch `val` names and default-on behavior must remain stable.
-- Watch4/7 sync is a watch/system signing-trust blocker, not a phone DEX feature claimed as fixed.
+- Watch4/7 sync is not claimed as fixed. Root mount is the candidate for the identified PackageManager signature gates and requires device validation.
 
 Read [FEASIBILITY.md](FEASIBILITY.md) for the root-cause study, exact coverage and verification evidence. [README.md](README.md) is the user-facing scope and limitation document.
 
 ## Current verification status
 
-The current revision has passed, sequentially:
+The current 1.9.0 revision has passed, sequentially:
 
-1. `python3 -m unittest discover -s scripts/tests` — 31 tests.
-2. `./gradlew :patches:buildAndroid generatePatchesList`.
+1. `python3 -m unittest discover -s scripts/tests` — 34 tests.
+2. `./gradlew :patches:buildAndroid generatePatchesList` — bundle 1.9.0.
 3. Stock APK preflight on 7.1.4.003 — all hard checks passed.
-4. Morphe Desktop 2.9.0 — all 7 patches applied and APK signed.
-5. Morphe/SDK verification — 11 DEX files passed `dexdump/d8` and cross-DEX hierarchy checks. The final parent process was killed with 137 during its last APK-verification stage after signing; the recovered `rebuilt.apk` then passed direct `apksigner verify` (v2 Morphe signature).
-6. `scripts/verify_patched.py` on that recovered APK — all identified runtime guards passed.
+4. Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, 77 classes changed, signed APK, exit code 0 in 60.2 s.
+5. Morphe/SDK verification — 11 DEX files passed `dexdump/d8`, cross-DEX hierarchy checks and final APK verification; direct `apksigner verify` also passed (v2 Morphe signature).
+6. `scripts/verify_patched.py` on that APK — all identified runtime guards passed, including the settings-row position and five menu gateways.
 
-Do not report the final regeneration as a zero-exit Morphe command; the DEX, signature and static results are recorded separately. This is **desktop/static verification only**. No emulator or physical device was used. Do not claim launch, login, cloud sync, runtime switching or Watch sync is device-verified for this revision.
+An earlier 3 Go-heap run was killed with 137 during final APK verification; do not use that artifact or report it as the final result. This is **desktop/static verification only** for 1.9.0. Earlier user screenshots reported the old missing settings row and Promotions menu, but they are not validation of this revision. Do not claim launch, login, cloud sync, runtime switching or Watch sync is device-verified.
 
 ## Repository layout
 
@@ -65,7 +65,7 @@ scripts/
 
 ## Runtime architecture
 
-`RuntimeSettingsPatch.kt` packages `extensions/shealth.mpe` and injects `MorpheSettings.install(Activity)` before every `HomeSettingsMainActivity.onCreate` return. The programmatic button opens **Patchs Morphe**; no Samsung resource decoding or new activity/layout is used.
+`RuntimeSettingsPatch.kt` packages `extensions/shealth.mpe` and injects `MorpheSettings.createItem(Activity)` at index 0 of `HomeSettingsMainActivity.A1()`, before Samsung reuses the physical `p0` register. The proxy-backed row opens **Patchs Morphe** at the top of the settings list; there is no `onCreate` hook or floating button. No Samsung resource decoding or new activity/layout is used.
 
 `MorpheRuntime.java` stores private persistent preferences in `app.bigyank.morphe.preferences`. Defaults are `true`. It provides nine getters used by injected bytecode:
 
@@ -79,7 +79,7 @@ scripts/
 - `isFirebaseAnalyticsBlockingEnabled`
 - `isOpenTelemetryBlockingEnabled`
 
-Knox/account changes can require restart. Promotion views are deduplicated with weak references; their original visibility is saved on first hide and restored when blocking is disabled.
+Knox/account changes can require restart. Promotion views are deduplicated with weak references; their original visibility is saved on first hide and restored when blocking is disabled. Dashboard `MenuItem` calls are routed through `setMenuItemVisibility`, which records Samsung's requested visibility and applies the same promotion switch to the Promotions entry without changing other menu items.
 
 Every feature patch depends on `morpheRuntimeSettingsPatch`. Runtime switches control installed bytecode; they do not add a patch excluded at patch time.
 
@@ -89,13 +89,21 @@ Every feature patch depends on `morpheRuntimeSettingsPatch`. Runtime switches co
 
 The old stub only returned early from `PromotionDiscoverCardViewModel.q`, leaving LiveData `UNDEFINED` and not explicitly hiding `PromotionDiscoverCardView`. Refresh/reinflation could bring the panel back. The current patch conditionally guards the load path and explicitly hides views, Home promotion network/response/push paths, activities, Discover+ base cards, Calm Premium and identified coupon/partner entry points.
 
+The visible Promotions menu is anchored in `DashboardFragment.C0(Menu, MenuInflater)` and `onPrepareOptionsMenu(Menu)`, item ID `0x7f0a10db`. Five stock `MenuItem.setVisible` calls are replaced one-for-one with the runtime gateway, and `updatePromotionMenuItem` runs after `invoke-super`. Do not hook only `Lz9n.onClick`: that would leave the menu entry visible.
+
 Coverage is limited to identified surfaces in 7.1.4.003. Do not claim zero ads for future server-driven formats, every partner card or user-requested web content.
 
 ### Watch sync — issue #7
 
 Original phone SHA-1: `9741a0f330dc2e8619b76a2597f308c37dbe30a2`. Reported patched phone SHA-1: `ef866b296030b86f3516ba391e88308ebadc5da9`. Watch SHA-1: `9ca5170f381919dfe0446fcdab18b19a143b3163`.
 
-The phone manifest contains `wear-trusted-peer-packages` for the watch. Morphe re-signing changes the phone certificate, while the watch system app retains its installed trusted-peer list. A phone DEX patch cannot alter that list. Fit3 uses another path and is not evidence for Watch4/7.
+The phone manifest contains `wear-trusted-peer-packages` for the watch. Direct DEX evidence also shows `WearableMessageLibBroadcastManager` calling `WearableMessageLibSignatureCheckerLib.checkSignature()` for the phone package and aborting on `signature false`. The checker reads `PackageManager.getPackageInfo(..., 64).signatures` and compares five Samsung certificates; `WearableService` has another PackageManager/SHA-256 allowlist check.
+
+Standard Morphe re-signing fails those identified gates. [Morphe root mount](https://github.com/MorpheApp/morphe-manager/blob/main/docs/installers.md#root-mount-in-detail) keeps the exact stock APK installed and bind-mounts the patched APK over it, preserving stock PackageManager package/certificate/data. This is the recommended candidate, not a guaranteed Watch fix. The patched bytes remain Morphe-signed; direct byte verification, watch-side checks, Knox and server rules can still fail. Root mount mode must be selected before patching and the stock version must match exactly. Fit3 uses another path and is not evidence for Watch4/7.
+
+### Settings register reuse
+
+The old `onCreate` return hook and an `A1()` end hook could pass a reused physical `p0` register containing a view or `ArrayList` instead of the activity. The final patch injects only at `A1()` index 0. `verify_patched.py::settings_row_hook` requires the complete eight-instruction prefix there; preserve this check and read the final registers after every regeneration.
 
 ### Account transformer regression
 
@@ -135,9 +143,9 @@ python3 -m unittest discover -s scripts/tests
 ./gradlew :patches:buildAndroid generatePatchesList \
   -Pkotlin.compiler.execution.strategy=in-process --no-daemon
 python3 scripts/preflight_fingerprints.py --apk <stock.apk>
-java -Xmx3g -jar <morphe-desktop.jar> patch \
+java -Xmx2g -jar <morphe-desktop.jar> patch \
   --verify-with-sdk="$ANDROID_HOME" \
-  -p patches/build/libs/patches-1.8.0.mpp <stock.apk>
+  -p patches/build/libs/patches-1.9.0.mpp <stock.apk>
 python3 scripts/verify_patched.py --original <stock.apk> --patched <patched.apk>
 ```
 

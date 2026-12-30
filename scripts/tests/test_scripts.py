@@ -114,8 +114,22 @@ class RuntimeSourceChecks(unittest.TestCase):
         for key in verify.RUNTIME_KEYS:
             self.assertIn(f"public static boolean {key}()", runtime)
         settings = (self.EXTENSION / "MorpheSettings.java").read_text(encoding="utf-8")
-        self.assertIn('button.setText("Patchs Morphe")', settings)
+        self.assertIn('title.setText("Patchs Morphe")', settings)
+        self.assertIn("Proxy.newProxyInstance", settings)
         self.assertIn("setMultiChoiceItems", settings)
+
+    def test_settings_row_and_promotion_menu_use_targeted_anchors(self):
+        settings_patch = (self.SHEALTH / "RuntimeSettingsPatch.kt").read_text(encoding="utf-8")
+        self.assertIn("findMutableMethodOf(populate).addInstructions(\n            0,", settings_patch)
+        self.assertIn("check-cast t0, $SETTINGS_ITEM_INTERFACE", settings_patch)
+        self.assertNotIn("onCreateReturns", settings_patch)
+        promotion_patch = (self.SHEALTH / "PromotionPanelStubber.kt").read_text(encoding="utf-8")
+        self.assertIn("PROMOTION_MENU_ITEM_ID = 0x7f0a10db", promotion_patch)
+        self.assertIn("setMenuItemVisibility(Landroid/view/MenuItem;Z)V", promotion_patch)
+        self.assertIn("updatePromotionMenuItem(Landroid/view/MenuItem;)V", promotion_patch)
+        runtime = (self.EXTENSION / "MorpheRuntime.java").read_text(encoding="utf-8")
+        self.assertIn("PROMOTION_MENU_ITEM_ID = 0x7f0a10db", runtime)
+        self.assertIn("PROMOTION_MENU_VISIBILITY.put(item, stockVisible)", runtime)
 
     def test_diagnostics_do_not_permanently_rewrite_hosts(self):
         source = (self.SHEALTH / "DiagnosticsPatch.kt").read_text(encoding="utf-8")
@@ -315,6 +329,30 @@ class VerifyChecks(unittest.TestCase):
         self.assertFalse(verify.promotion_display_path(index_of((cls, [stub, live])))[0])
         self.assertFalse(verify.promotion_display_path(index_of((cls, [])))[0])
 
+    def test_settings_row_must_be_injected_before_register_reuse(self):
+        create = [
+            ("invoke-static", f"v7, {verify.SETTINGS_CLASS}->createItem(Landroid/app/Activity;)Ljava/lang/Object;"),
+            ("move-result-object", "v0"),
+            ("check-cast", "v0, Lbnx;"),
+            ("new-instance", "v1, Ljnx;"),
+            ("invoke-direct", "v1, v0, Ljnx;-><init>(Lbnx;)V"),
+            ("iget-object", f"v2, v7, {verify.SETTINGS_ACTIVITY}->b Ljava/util/ArrayList;"),
+            ("invoke-virtual", "v2, v1, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z"),
+            ("move-result", "v0"),
+        ]
+        stock = [
+            ("iget-object", f"v7, v7, {verify.SETTINGS_ACTIVITY}->b Ljava/util/ArrayList;"),
+            ("iget-object", "v0, v0, Lpyg;->b Ljava/lang/Object;"),
+            ("invoke-virtual", "v7, v0, Ljava/util/ArrayList;->addAll(Ljava/util/Collection;)Z"),
+            ("return-void", ""),
+        ]
+        at_entry = method("A1", "()V", 0, *create, *stock)
+        after_reuse = method("A1", "()V", 0, *stock[:-1], *create, stock[-1])
+        self.assertTrue(verify.settings_row_hook(index_of((verify.SETTINGS_ACTIVITY, [at_entry])))[0])
+        ok, detail = verify.settings_row_hook(index_of((verify.SETTINGS_ACTIVITY, [after_reuse])))
+        self.assertFalse(ok)
+        self.assertIn("register", detail)
+
     def test_const_string_hits_count_methods_not_occurrences(self):
         index = index_of(("Lx;", [
             method("a", "()V", 0, ("const-string", '"com.osp.app.signin"'), ("const-string/jumbo", '"com.osp.app.signin:x"')),
@@ -359,6 +397,39 @@ class PromotionSurfaceChecks(unittest.TestCase):
         )
         self.assertTrue(verify.activity_finish_guard(guarded))
         self.assertFalse(verify.activity_finish_guard(method("onCreate", "(Landroid/os/Bundle;)V", 0, ("return-void", ""))))
+
+    def test_promotion_menu_replaces_stock_visibility_and_updates_after_super(self):
+        gateway = ("invoke-static", f"v0, v2, {verify.RUNTIME_CLASS}->setMenuItemVisibility(Landroid/view/MenuItem; Z)V")
+        prepare = method(
+            "onPrepareOptionsMenu",
+            "(Landroid/view/Menu;)V",
+            0,
+            gateway,
+            ("invoke-super", "v8, v9, Landroidx/fragment/app/Fragment;->onPrepareOptionsMenu(Landroid/view/Menu;)V"),
+            ("const", f"v0, {verify.PROMOTION_MENU_ID}"),
+            ("invoke-interface", "v9, v0, Landroid/view/Menu;->findItem(I)Landroid/view/MenuItem;"),
+            ("move-result-object", "v0"),
+            ("invoke-static", f"v0, {verify.RUNTIME_CLASS}->updatePromotionMenuItem(Landroid/view/MenuItem;)V"),
+            ("return-void", ""),
+        )
+        inflate = method(
+            "C0",
+            "(Landroid/view/Menu; Landroid/view/MenuInflater;)V",
+            0,
+            ("const-string", '"inflateCommonDashboardMenu()"'),
+            gateway,
+            ("return-void", ""),
+        )
+        index = index_of((verify.DASHBOARD_FRAGMENT, [prepare, inflate]))
+        self.assertTrue(verify.promotion_menu_hooks(index)[0])
+        stock = method(
+            "onPrepareOptionsMenu",
+            "(Landroid/view/Menu;)V",
+            0,
+            ("invoke-interface", "v0, v2, Landroid/view/MenuItem;->setVisible(Z)Landroid/view/MenuItem;"),
+            ("return-void", ""),
+        )
+        self.assertFalse(verify.promotion_menu_hooks(index_of((verify.DASHBOARD_FRAGMENT, [stock, inflate])))[0])
 
 
 class DiagnosticsChecks(unittest.TestCase):

@@ -2,6 +2,7 @@ package app.bigyank.extension.shealth;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.view.MenuItem;
 import android.view.View;
 
 import java.lang.ref.WeakReference;
@@ -26,6 +27,9 @@ public final class MorpheRuntime {
     private static final String PREFERENCES_NAME = "app.bigyank.morphe.preferences";
     private static final String ACCOUNT_PACKAGE = "com.osp.app.signin";
     private static final String DUMMY_ACCOUNT_PACKAGE = "com.notsamsung.dummy";
+    private static final int PROMOTION_MENU_ITEM_ID = 0x7f0a10db;
+    private static final Map<MenuItem, Boolean> PROMOTION_MENU_VISIBILITY =
+            new WeakHashMap<MenuItem, Boolean>();
     private static final Set<WeakReference<View>> PROMOTION_VIEWS =
             Collections.synchronizedSet(new HashSet<WeakReference<View>>());
     private static final Map<View, Integer> PROMOTION_VISIBILITY =
@@ -66,6 +70,7 @@ public final class MorpheRuntime {
             preferences.registerOnSharedPreferenceChangeListener((store, key) -> {
                 if (KEY_PROMOTIONS.equals(key)) {
                     applyPromotionVisibility();
+                    applyPromotionMenuVisibility();
                 }
             });
         }
@@ -84,6 +89,7 @@ public final class MorpheRuntime {
         }
         if (KEY_PROMOTIONS.equals(key)) {
             applyPromotionVisibility();
+            applyPromotionMenuVisibility();
         }
     }
 
@@ -131,6 +137,45 @@ public final class MorpheRuntime {
             return value.replace(ACCOUNT_PACKAGE, DUMMY_ACCOUNT_PACKAGE);
         }
         return value.replace(DUMMY_ACCOUNT_PACKAGE, ACCOUNT_PACKAGE);
+    }
+
+    public static void setMenuItemVisibility(MenuItem item, boolean stockVisible) {
+        if (item == null) {
+            return;
+        }
+        if (item.getItemId() != PROMOTION_MENU_ITEM_ID) {
+            item.setVisible(stockVisible);
+            return;
+        }
+        boolean hide = isPromotionBlockingEnabled();
+        synchronized (PROMOTION_MENU_VISIBILITY) {
+            PROMOTION_MENU_VISIBILITY.put(item, stockVisible);
+            item.setVisible(stockVisible && !hide);
+        }
+    }
+
+    public static void updatePromotionMenuItem(MenuItem item) {
+        if (item == null || item.getItemId() != PROMOTION_MENU_ITEM_ID) {
+            return;
+        }
+        boolean hide = isPromotionBlockingEnabled();
+        synchronized (PROMOTION_MENU_VISIBILITY) {
+            if (!PROMOTION_MENU_VISIBILITY.containsKey(item)) {
+                PROMOTION_MENU_VISIBILITY.put(item, item.isVisible());
+            }
+            Boolean stockVisible = PROMOTION_MENU_VISIBILITY.get(item);
+            item.setVisible(stockVisible != null && stockVisible && !hide);
+        }
+    }
+
+    private static void applyPromotionMenuVisibility() {
+        boolean hide = isPromotionBlockingEnabled();
+        synchronized (PROMOTION_MENU_VISIBILITY) {
+            for (Map.Entry<MenuItem, Boolean> entry : PROMOTION_MENU_VISIBILITY.entrySet()) {
+                Boolean stockVisible = entry.getValue();
+                entry.getKey().setVisible(stockVisible != null && stockVisible && !hide);
+            }
+        }
     }
 
     private static void registerPromotionView(View view) {

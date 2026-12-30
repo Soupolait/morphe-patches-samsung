@@ -2,7 +2,7 @@
 
 # Samsung Health Morphe Patches
 
-**Dex-only Morphe patches for Samsung Health on Knox-tripped Samsung phones. Runtime switches for promotions and identified telemetry, without root or a custom keystore.**
+**Dex-only Morphe patches for Samsung Health on Knox-tripped Samsung phones. Runtime switches for promotions and identified telemetry, without a custom keystore; optional root mount for stock package identity.**
 
 [![Morphe](https://img.shields.io/badge/Morphe-Patches-8B5CF6?style=for-the-badge&logo=github)](https://morphe.software)
 
@@ -24,18 +24,20 @@ https://github.com/Soupolait/morphe-patches-samsung
 > Patches are **dex-only**. No apktool, resource decoding, PC, or Termux scripts are required. Samsung Health is ~300–340 MB; set **Process runtime** to **1280 MB** before patching on-device.
 
 > [!IMPORTANT]
-> The runtime/privacy revision targets **Health 7.1.4.003** and is **desktop/static-verified only**. No device or emulator test has been performed for this revision. Watch4/7 synchronization is **not fixed**; see [Watch synchronization](#watch-synchronization).
+> Bundle **1.9.0** targets **Health 7.1.4.003** and is **desktop/static-verified only**; it still needs an on-device test. Watch4/7 synchronization is **not guaranteed**; root mount is the recommended candidate for the identified signature gates. See [Watch synchronization](#watch-synchronization).
+>
+> Development builds must be selected as the local `patches-1.9.0.mpp`. **Add to Morphe** serves the latest published bundle and does not necessarily contain a PR branch; check the version and download URL in `patches-bundle.json` before patching.
 
 ## Who this is for
 
-- Samsung phones with **Knox tripped** (0x1), currently unrooted.
+- Samsung phones with **Knox tripped** (0x1), rooted or unrooted.
 - Users who want runtime controls for identified promotions and telemetry in Samsung Health.
-- Users patching Health 7.1.4.003 who accept the verification and coverage limits below.
+- Users patching Health 7.1.4.003 who accept the verification and coverage limits below; root mount is recommended when Watch signature compatibility matters.
 
 ## Patches
 
 <!-- PATCHES_START EXPANDED -->
-> **Development bundle** — 7 patches total
+> **Development bundle 1.9.0** — 7 patches total
 <details open>
 <summary>📦 Samsung Health&nbsp;&nbsp;•&nbsp;&nbsp;7 patches</summary>
 <br>
@@ -53,8 +55,8 @@ https://github.com/Soupolait/morphe-patches-samsung
 | [Disable Knox integrity checks](#disable-knox-integrity-checks) | Bypass Knox, root, warranty bit, and SAK checks so Samsung Health runs on Knox-tripped devices (0x1) without root. | Runtime switch; restart may be needed |
 | [Disable Samsung diagnostics](#disable-samsung-diagnostics) | Runtime switches for identified Samsung Atlas, DiagMon, Health/UEP, Firebase Messaging and OpenTelemetry/BWell senders on Health 7.1.4.003. | Three runtime switches |
 | [Health data sharing on non-Samsung phones](#health-data-sharing-on-non-samsung-phones) | Conditionally lets sharing screens read the device-maker check as Samsung while leaving the app-wide check and country rules unchanged. | Runtime switch |
-| [Hide home promotion panel](#hide-home-promotion-panel) | Runtime-blocks identified Home/Discover+ promotions, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. | Runtime switch |
-| [Morphe runtime settings](#runtime-settings) | Adds the **Patchs Morphe** button and persistent runtime switches to Samsung Health settings. | Required for runtime controls |
+| [Hide home promotion panel](#hide-home-promotion-panel) | Runtime-blocks identified Home/Discover+ promotions, the Promotions menu, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. | Runtime switch |
+| [Morphe runtime settings](#runtime-settings) | Adds a **Patchs Morphe** row and persistent runtime switches to Samsung Health settings. | Required for runtime controls |
 | [Return to Health after browser sign-in](#return-to-health-after-browser-sign-in) | Conditionally brings Health back in front when the browser hands over the sign-in result. | Runtime switch |
 
 </details>
@@ -68,13 +70,13 @@ Enable **Morphe runtime settings** when building the patched APK, then open:
 
 **Samsung Health → Settings → Patchs Morphe**
 
-The button opens a persistent dialog with these switches:
+The row is inserted at the top of the settings list and opens a persistent dialog with these switches:
 
 | Switch | Behavior when enabled |
 | :--- | :--- |
 | **Contournement Knox** | Conditional Knox/root/SAK/OOBE stubs |
 | **Contournement du compte Samsung** | Conditional account provider stubs and bidirectional package resolution |
-| **Masquer les promotions** | Hides identified commercial views and blocks their identified requests/responses |
+| **Masquer les promotions (cartes et menu)** | Hides identified commercial views and the **Promotions** menu entry, and blocks their identified requests/responses |
 | **Bloquer les diagnostics Samsung** | Conditional Atlas and DiagMon blocks |
 | **Partage de données hors Samsung** | Conditional maker-check override only inside sharing screens |
 | **Retour après la connexion Web** | Conditional sign-in re-front block |
@@ -89,12 +91,13 @@ The button opens a persistent dialog with these switches:
 On Health 7.1.4.003, the promotion switch covers the identified:
 
 - Discover+ home card load path and explicit view hiding during state changes and reinflation;
+- **Promotions** entry in the dashboard menu, with Samsung's requested visibility remembered and restored when blocking is disabled;
 - Home promotion requests, responses, push messages, tab/detail activities and second WebView;
 - Discover+ base cards;
 - Calm Premium subscription card;
 - GoodRx/1mg coupon card, coupon activity/entry point and identified partner click-through.
 
-This is **not a guarantee of zero advertising everywhere**. Future server-driven formats, every partner-service card, and promotional content inside user-requested web pages are outside the verified scope. The original visibility of each tracked view is restored when blocking is disabled.
+This is **not a guarantee of zero advertising everywhere**. Future server-driven formats, every partner-service card, and promotional content inside user-requested web pages are outside the verified scope. The stock visibility of each tracked view and of the Promotions menu item is restored when blocking is disabled.
 
 ### Privacy coverage and limits
 
@@ -103,14 +106,16 @@ The privacy switches target only the identified senders in this APK. They do **n
 ## Quick start
 
 1. Install [Morphe Manager](https://github.com/MorpheApp/morphe-manager/releases/latest).
-2. [Add this patch source](#add-to-morphe).
+2. Select the **1.9.0 bundle built from this revision** (local `patches-1.9.0.mpp`, or a published 1.9.0 fork release). Do not assume [Add to Morphe](#add-to-morphe) contains an unpublished PR branch.
 3. Set **Settings → Advanced → Process runtime** to **1280 MB**.
 4. Obtain a Samsung Health **7.1.4.003** APK.
-5. Enable the desired patches, including **Morphe runtime settings**, and patch.
-6. Uninstall stock Health (signature mismatch), then install the patched APK.
-7. Open **Health → Settings → Patchs Morphe** to change runtime options.
+5. Enable the desired patches, including **Morphe runtime settings**.
+6. Choose the install mode **before patching**:
+   - **Standard:** patch, uninstall stock Health because of the signature mismatch, then install the patched APK. The identified Watch signature gates are expected to remain a problem.
+   - **Root mount (rooted device):** select **Root mount mode**, keep or install the exact stock 7.1.4.003 APK, patch in that mode, then tap **Mount**. This preserves the stock PackageManager identity and is the recommended Watch candidate.
+7. Open **Health → Settings → Patchs Morphe** (at the top of the list) to change runtime options.
 
-Morphe's default keystore is sufficient; no custom JKS is required. Turn off Health auto-update after installation.
+Morphe's default keystore is sufficient; no custom JKS is required. Turn off Health auto-update after installation. A standard patched APK cannot be converted to root mount afterwards: patch again in root mount mode.
 
 ## How the main patches work
 
@@ -134,13 +139,21 @@ After the redirect receiver hands the result to the waiting sign-in screen, the 
 
 ## Watch synchronization
 
-**Watch4/7 synchronization is not fixed by this phone-only DEX patch.**
+**Watch4/7 synchronization is not guaranteed by this phone-only DEX patch. Root mount is the recommended candidate for the signature gates identified in Health 7.1.4.003.**
 
-The watch trusts the original Samsung phone certificate. Morphe re-signing changes that certificate, and the watch's installed system application retains its own trusted-peer list. The phone manifest confirms the `wear-trusted-peer-packages` relationship, but a phone DEX edit cannot rewrite the watch's existing trust store.
+The phone manifest declares `wear-trusted-peer-packages`. More importantly, `WearableMessageLibBroadcastManager` calls `WearableMessageLibSignatureCheckerLib.checkSignature()` for `com.sec.android.app.shealth` and stops with `signature false` when it fails. That checker reads `PackageManager.getPackageInfo(..., 64).signatures` and compares them with five embedded Samsung certificates. `WearableService` has another PackageManager/SHA-256 allowlist check. A standard Morphe re-sign therefore fails these identified phone-side gates.
 
-Galaxy Fit3 uses a different path and does not prove Watch4/7 compatibility. A complete fix requires separate watch/Galaxy Wearable work and on-device validation. Certificate hashes and the manifest evidence are recorded in [FEASIBILITY.md](FEASIBILITY.md#synchronisation-watch--issue-7).
+With [Morphe root mount](https://github.com/MorpheApp/morphe-manager/blob/main/docs/installers.md#root-mount-in-detail), the exact stock APK remains installed and Morphe bind-mounts the patched APK over it. Android continues to report the **stock package, stock PackageManager certificate and stock data directory**, which can satisfy those checks.
+
+This does **not** mean the modified APK bytes have a Samsung signature: they remain signed by Morphe. A watch or service that verifies those bytes directly, another Samsung/Knox gate, or a server-side restriction can still block synchronization. The watch-side implementation has not been device-verified here.
+
+Use root mount mode **before patching**, keep the exact stock **7.1.4.003** underneath, then tap **Mount**. Test the specific phone, Android/One UI version, watch model and Health versions before declaring sync fixed. Galaxy Fit3 uses another path and is not evidence for Watch4/7. Certificate hashes and the complete evidence are recorded in [FEASIBILITY.md](FEASIBILITY.md#synchronisation-watch--issue-7).
 
 ## Troubleshooting
+
+### « Patchs Morphe » is missing
+
+Confirm that the installed APK was built with the **1.9.0** bundle and **Morphe runtime settings**, not the upstream 1.8.0 bundle cached by Morphe Manager. The entry is a row at the **top** of Health settings, not a floating button. Rebuild/reinstall from the intended bundle and send the Morphe patch log if it is still absent; desktop verification cannot prove what is installed on a phone.
 
 ### Morphe runs out of memory
 
@@ -158,18 +171,16 @@ Check that the corresponding runtime switch is enabled and restart the screen. T
 
 ## Verification
 
-The current revision passed:
+The current 1.9.0 revision passed sequentially:
 
-- **31 unit tests** with `python3 -m unittest discover -s scripts/tests`;
-- `:patches:buildAndroid generatePatchesList`;
-- stock-APK preflight on 7.1.4.003;
-- Morphe Desktop 2.9.0 patching of all 7 patches;
-- `dexdump/d8` verification of 11 DEX files, cross-DEX hierarchy checks, and signed APK verification;
-- `scripts/verify_patched.py` static verification of all identified runtime guards.
+- **34 unit tests** with `python3 -m unittest discover -s scripts/tests`;
+- `:patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**;
+- stock-APK preflight on 7.1.4.003 — **PASS**, all hard checks OK;
+- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, **77 classes changed**, completed in **60.2 s with exit code 0**;
+- `dexdump/d8` verification of 11 DEX files, cross-DEX hierarchy checks, signed APK verification, and direct `apksigner verify` (v2 Morphe signature);
+- `scripts/verify_patched.py` — **PASS**, including the settings row at `A1()` entry, five menu visibility gateways, no stock `setVisible` left in those menu methods, and all previous runtime guards.
 
-During the final regeneration, the Morphe parent process was killed with code 137 during its last APK-verification stage, after signing. The recovered `rebuilt.apk` passed direct `apksigner verify` (v2 Morphe signature) and the complete static verifier; the regeneration is not claimed as a zero-exit Morphe command.
-
-These are **desktop/static checks only**. Launch, account login, cloud restore, purchases, runtime switching on a real device, and Watch synchronization still need device testing.
+These are **desktop/static checks only**. Launch, the visible settings row, account login, cloud restore, purchases, runtime switching on a real device, and Watch synchronization still need device testing.
 
 ## Building
 
