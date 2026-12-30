@@ -13,17 +13,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from preflight_fingerprints import (  # noqa: E402
+    ACCOUNT_SYNC_REQUIRED_METHODS,
     DexMethod,
     Fingerprint,
     FUNCTION1_INVOKE,
     RESPONSE_ACTIVITY,
     SIGNIN_ACTIVITY,
     has_six_x_account_redirect,
+    is_real_account_method,
     load_dex_index,
     make_console_safe,
     mark_optional,
     method_references,
     method_strings as _method_strings_uncached,
+    missing_account_sync_methods,
     parse_descriptor,
     parse_fingerprints,
     registers,
@@ -274,6 +277,45 @@ def account_provider_fetch(index: dict, has_get_samsung_account_id: bool) -> tup
     return False, "no conditionally stubbed provider fetch under SamsungAccountDataSourceImpl"
 
 
+def account_sync_path(index: dict, require_anchors: bool) -> tuple[bool, str]:
+    violations = []
+    interface_resolvers = 0
+    for cls, methods in index.items():
+        for meth in methods:
+            protected = is_real_account_method(cls, meth.name)
+            resolver_calls = [
+                ins
+                for ins in instructions_of(meth)
+                if ins.get_name().startswith("invoke-")
+                and f"{RUNTIME_CLASS}->resolveAccountString(" in (ins.get_output() or "")
+            ]
+            if resolver_calls and protected:
+                violations.append(f"account resolver in {cls}->{meth.name}")
+            else:
+                interface_resolvers += len(resolver_calls)
+            if protected and any(DUMMY in value for value in method_strings(meth)):
+                violations.append(f"dummy account string in {cls}->{meth.name}")
+
+    if require_anchors:
+        violations.extend(f"missing {name}" for name in missing_account_sync_methods(index))
+        odc_class = "Lcom/samsung/android/service/health/server/account/SamsungAccountOdcConnection;"
+        bind = next((m for m in index.get(odc_class, []) if m.name == "bindService"), None)
+        if bind is not None:
+            outputs = [ins.get_output() or "" for ins in instructions_of(bind)]
+            if not any(SIGNIN in output for output in outputs):
+                violations.append("ODC bind lost the real Samsung Account package")
+            if not any("Landroid/content/Intent;->setClassName" in output for output in outputs):
+                violations.append("ODC bind lost its explicit service intent")
+            if not any("Landroid/content/Context;->bindService" in output for output in outputs):
+                violations.append("ODC bind lost Context.bindService")
+
+    if violations:
+        suffix = f" ({len(violations)} total)" if len(violations) > 4 else ""
+        return False, "; ".join(violations[:4]) + suffix
+    anchor_count = sum(map(len, ACCOUNT_SYNC_REQUIRED_METHODS.values()))
+    return True, f"{anchor_count} sync anchors preserved; {interface_resolvers} interface resolvers retained"
+
+
 def promotion_display_path(index: dict) -> tuple[bool, str]:
     live, stubbed = [], []
     view_models = {
@@ -351,6 +393,37 @@ def settings_row_hook(index: dict) -> tuple[bool, str]:
             continue
         return True, f"{meth.name}() adds the Morphe row at method entry with a valid activity register"
     return False, "createItem is absent, malformed, or placed after the activity register has been reused"
+
+
+def settings_screen(index: dict) -> tuple[bool, str]:
+    outputs = [
+        ins.get_output() or ""
+        for meth in index.get(SETTINGS_CLASS, [])
+        for ins in instructions_of(meth)
+    ]
+    checks = {
+        "Dialog content": ("Landroid/app/Dialog;->setContentView",),
+        "ScrollView": ("Landroid/widget/ScrollView;-><init>",),
+        "Switch": ("Landroid/widget/Switch;-><init>",),
+        "Switch checked state": (
+            "Landroid/widget/Switch;->setChecked",
+            "Landroid/widget/CompoundButton;->setChecked",
+        ),
+        "Switch listener": (
+            "Landroid/widget/Switch;->setOnCheckedChangeListener",
+            "Landroid/widget/CompoundButton;->setOnCheckedChangeListener",
+        ),
+        "Full-screen window": ("Landroid/view/Window;->setLayout",),
+        "Rounded cards": ("Landroid/graphics/drawable/GradientDrawable;->setCornerRadius",),
+    }
+    missing = [
+        name
+        for name, needles in checks.items()
+        if not any(needle in output for needle in needles for output in outputs)
+    ]
+    if missing:
+        return False, "missing " + ", ".join(missing)
+    return True, "full-screen Dialog, ScrollView, Switch listeners and rounded cards"
 
 
 def promotion_menu_hooks(index: dict) -> tuple[bool, str]:
@@ -790,15 +863,20 @@ def main() -> int:
     absent = sum(r["status"] == "ABSENT" for r in results)
     print(f"Fingerprint stubs: {guarded} guarded, {absent} absent (optional), {len(results) - guarded - absent} not")
 
-    fetch_ok, fetch_detail = account_provider_fetch(patched_index, has_six_x_account_redirect(patched_index))
+    six_x_redirect = has_six_x_account_redirect(patched_index)
+    fetch_ok, fetch_detail = account_provider_fetch(patched_index, six_x_redirect)
     resolver_count = runtime_call_hits(patched_index, "resolveAccountString")
+    sync_ok, sync_detail = account_sync_path(patched_index, require_anchors=not six_x_redirect)
     signin_count = const_string_hits(patched_index, SIGNIN)
     dummy_count = const_string_hits(patched_index, DUMMY)
-    account_ok = fetch_ok and resolver_count > 0
+    account_ok = fetch_ok and resolver_count > 0 and sync_ok
     print(f"Account: {'OK' if account_ok else 'FAIL'} — {fetch_detail}; {resolver_count} runtime resolvers")
+    print(f"Account sync: {'OK' if sync_ok else 'FAIL'} — {sync_detail}")
     print(f"Account strings retained for bidirectional resolution: {SIGNIN}={signin_count}, {DUMMY}={dummy_count}")
-    if not account_ok:
+    if not fetch_ok or resolver_count == 0:
         hard_fail.append("account_runtime_resolver")
+    if not sync_ok:
+        hard_fail.append("account_sync_path")
 
     missing_keys = [key for key in RUNTIME_KEYS if runtime_call_hits(patched_index, key) == 0]
     settings_count = runtime_call_hits(patched_index, "createItem", SETTINGS_CLASS)
@@ -810,6 +888,11 @@ def main() -> int:
     )
     if not runtime_ok:
         hard_fail.append("runtime_settings")
+
+    screen_ok, screen_detail = settings_screen(patched_index)
+    print(f"Settings screen: {'OK' if screen_ok else 'FAIL'} — {screen_detail}")
+    if not screen_ok:
+        hard_fail.append("settings_screen")
 
     promo_ok, promo_detail = promotion_display_path(patched_index)
     surfaces_ok, surfaces_detail = promotion_surface_hooks(patched_index)
@@ -849,6 +932,7 @@ def main() -> int:
         "fingerprint_stubs": results,
         "account_provider_fetch": {"ok": fetch_ok, "detail": fetch_detail},
         "account_runtime_resolvers": resolver_count,
+        "account_sync_path": {"ok": sync_ok, "detail": sync_detail},
         "signin_const_strings_retained": signin_count,
         "dummy_const_strings": dummy_count,
         "runtime_settings": {
@@ -857,6 +941,7 @@ def main() -> int:
             "detail": settings_detail,
             "missing_keys": missing_keys,
         },
+        "settings_screen": {"ok": screen_ok, "detail": screen_detail},
         "promotion_display_path": {"ok": promo_ok, "detail": promo_detail},
         "promotion_surface_hooks": {"ok": surfaces_ok, "detail": surfaces_detail},
         "promotion_menu_hooks": {"ok": menu_ok, "detail": menu_detail},

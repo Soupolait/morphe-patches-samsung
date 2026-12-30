@@ -1,11 +1,22 @@
 package app.bigyank.extension.shealth;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.lang.reflect.Proxy;
@@ -33,6 +44,18 @@ public final class MorpheSettings {
             "Bloquer Health/UEP analytics",
             "Bloquer Firebase analytics",
             "Bloquer OpenTelemetry/BWell",
+    };
+
+    private static final String[] SUMMARIES = {
+            "Désactiver les contrôles d’intégrité Knox",
+            "Contourner les contrôles du fournisseur de compte",
+            "Masquer les cartes et l’onglet Promotions",
+            "Bloquer Atlas, DiagMon et les diagnostics",
+            "Autoriser le partage hors appareils Samsung",
+            "Rouvrir Health après la connexion Web",
+            "Bloquer Health/UEP et la télémétrie de synchronisation",
+            "Bloquer les mesures d’audience Firebase",
+            "Utiliser l’instance OpenTelemetry/BWell sans opération",
     };
 
     private MorpheSettings() {
@@ -116,28 +139,254 @@ public final class MorpheSettings {
     }
 
     private static void show(Activity activity) {
-        boolean[] checked = new boolean[KEYS.length];
+        Dialog dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        Switch[] switches = new Switch[KEYS.length];
+        dialog.setContentView(createScreen(activity, dialog, switches));
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            int screenColor = screenColor(activity);
+            window.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT);
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setBackgroundDrawable(new ColorDrawable(screenColor));
+            window.setStatusBarColor(screenColor);
+            window.setNavigationBarColor(screenColor);
+        }
+    }
+
+    private static View createScreen(Activity activity, Dialog dialog, Switch[] switches) {
+        int screenColor = screenColor(activity);
+        int primaryColor = themeColor(
+                activity,
+                android.R.attr.textColorPrimary,
+                isNight(activity) ? Color.WHITE : Color.rgb(24, 26, 30));
+        int secondaryColor = themeColor(
+                activity,
+                android.R.attr.textColorSecondary,
+                isNight(activity) ? Color.rgb(179, 181, 188) : Color.rgb(103, 108, 118));
+
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(screenColor);
+        root.setFitsSystemWindows(true);
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView back = new TextView(activity);
+        back.setText("←");
+        back.setContentDescription("Retour");
+        back.setTextColor(primaryColor);
+        back.setTextSize(28);
+        back.setGravity(Gravity.CENTER);
+        back.setBackgroundResource(selectableBorderless(activity));
+        back.setOnClickListener(view -> dialog.dismiss());
+        LinearLayout.LayoutParams backLayout = new LinearLayout.LayoutParams(
+                dp(activity, 56),
+                dp(activity, 48));
+        backLayout.leftMargin = dp(activity, 8);
+        backLayout.topMargin = dp(activity, 8);
+        root.addView(back, backLayout);
+
+        TextView title = new TextView(activity);
+        title.setText("Patchs Morphe");
+        title.setTextColor(primaryColor);
+        title.setTextSize(28);
+        title.setTypeface(title.getTypeface(), Typeface.BOLD);
+        LinearLayout.LayoutParams titleLayout = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLayout.leftMargin = dp(activity, 24);
+        titleLayout.rightMargin = dp(activity, 24);
+        titleLayout.topMargin = dp(activity, 8);
+        root.addView(title, titleLayout);
+
+        TextView subtitle = new TextView(activity);
+        subtitle.setText("Activer ou désactiver chaque fonction");
+        subtitle.setTextColor(secondaryColor);
+        subtitle.setTextSize(14);
+        LinearLayout.LayoutParams subtitleLayout = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        subtitleLayout.leftMargin = dp(activity, 24);
+        subtitleLayout.rightMargin = dp(activity, 24);
+        subtitleLayout.topMargin = dp(activity, 4);
+        subtitleLayout.bottomMargin = dp(activity, 16);
+        root.addView(subtitle, subtitleLayout);
+
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        LinearLayout.LayoutParams scrollLayout = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1.0f);
+        root.addView(scroll, scrollLayout);
+
+        LinearLayout cards = new LinearLayout(activity);
+        cards.setOrientation(LinearLayout.VERTICAL);
+        cards.setPadding(dp(activity, 16), 0, dp(activity, 16), dp(activity, 8));
+        scroll.addView(cards, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         for (int index = 0; index < KEYS.length; index++) {
-            checked[index] = MorpheRuntime.isEnabled(KEYS[index]);
+            addSwitchCard(activity, cards, index, switches, primaryColor, secondaryColor);
         }
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
-        builder.setTitle("Patchs Morphe");
-        builder.setMessage("Knox et le compte Samsung peuvent nécessiter un redémarrage de l’application.");
-        builder.setMultiChoiceItems(LABELS, checked, (dialog, index, selected) ->
-                MorpheRuntime.setEnabled(KEYS[index], selected));
-        builder.setPositiveButton("Fermer", null);
-        builder.setNegativeButton("Tout désactiver", (dialog, which) -> {
-            for (String key : KEYS) {
-                MorpheRuntime.setEnabled(key, false);
-            }
-        });
-        builder.setNeutralButton("Tout activer", (dialog, which) -> {
-            for (String key : KEYS) {
-                MorpheRuntime.setEnabled(key, true);
-            }
-        });
-        builder.show();
+        TextView restart = new TextView(activity);
+        restart.setText("Knox et le compte Samsung peuvent nécessiter un redémarrage de l’application.");
+        restart.setTextColor(secondaryColor);
+        restart.setTextSize(12);
+        LinearLayout.LayoutParams restartLayout = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        restartLayout.leftMargin = dp(activity, 24);
+        restartLayout.rightMargin = dp(activity, 24);
+        restartLayout.topMargin = dp(activity, 4);
+        restartLayout.bottomMargin = dp(activity, 4);
+        root.addView(restart, restartLayout);
+
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setPadding(dp(activity, 8), 0, dp(activity, 8), dp(activity, 8));
+        root.addView(actions, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        int accentColor = themeColor(
+                activity,
+                android.R.attr.colorControlActivated,
+                isNight(activity) ? Color.rgb(98, 183, 255) : Color.rgb(0, 104, 180));
+        addActionButton(activity, actions, "Tout désactiver", accentColor,
+                view -> setAll(switches, false));
+        addActionButton(activity, actions, "Tout activer", accentColor,
+                view -> setAll(switches, true));
+        return root;
+    }
+
+    private static void addSwitchCard(
+            Activity activity,
+            LinearLayout parent,
+            int index,
+            Switch[] switches,
+            int primaryColor,
+            int secondaryColor) {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(activity, 20), dp(activity, 14), dp(activity, 20), dp(activity, 14));
+        card.setMinimumHeight(dp(activity, 72));
+        card.setClickable(true);
+        card.setFocusable(true);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(themeColor(
+                activity,
+                android.R.attr.colorBackgroundFloating,
+                isNight(activity) ? Color.rgb(28, 28, 30) : Color.WHITE));
+        background.setCornerRadius(dp(activity, 24));
+        card.setBackground(background);
+        LinearLayout.LayoutParams cardLayout = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLayout.bottomMargin = dp(activity, 12);
+        parent.addView(card, cardLayout);
+
+        LinearLayout text = new LinearLayout(activity);
+        text.setOrientation(LinearLayout.VERTICAL);
+        card.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        TextView title = new TextView(activity);
+        title.setText(LABELS[index]);
+        title.setTextColor(primaryColor);
+        title.setTextSize(16);
+        text.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView summary = new TextView(activity);
+        summary.setText(SUMMARIES[index]);
+        summary.setTextColor(secondaryColor);
+        summary.setTextSize(13);
+        LinearLayout.LayoutParams summaryLayout = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        summaryLayout.topMargin = dp(activity, 3);
+        text.addView(summary, summaryLayout);
+
+        Switch toggle = new Switch(activity);
+        toggle.setContentDescription(LABELS[index]);
+        toggle.setChecked(MorpheRuntime.isEnabled(KEYS[index]));
+        toggle.setOnCheckedChangeListener((button, enabled) ->
+                MorpheRuntime.setEnabled(KEYS[index], enabled));
+        LinearLayout.LayoutParams toggleLayout = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        toggleLayout.leftMargin = dp(activity, 16);
+        card.addView(toggle, toggleLayout);
+        switches[index] = toggle;
+        card.setOnClickListener(view -> toggle.toggle());
+    }
+
+    private static void addActionButton(
+            Activity activity,
+            LinearLayout parent,
+            String label,
+            int color,
+            View.OnClickListener listener) {
+        Button button = new Button(activity);
+        button.setText(label);
+        button.setTextColor(color);
+        button.setTextSize(14);
+        button.setAllCaps(false);
+        button.setMinHeight(dp(activity, 48));
+        button.setBackgroundResource(selectableBorderless(activity));
+        button.setOnClickListener(listener);
+        parent.addView(button, new LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1.0f));
+    }
+
+    private static void setAll(Switch[] switches, boolean enabled) {
+        for (int index = 0; index < KEYS.length; index++) {
+            MorpheRuntime.setEnabled(KEYS[index], enabled);
+            switches[index].setChecked(enabled);
+        }
+    }
+
+    private static int screenColor(Activity activity) {
+        return themeColor(
+                activity,
+                android.R.attr.colorBackground,
+                isNight(activity) ? Color.BLACK : Color.rgb(244, 245, 247));
+    }
+
+    private static boolean isNight(Activity activity) {
+        int nightMode = activity.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK;
+        return nightMode == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private static int themeColor(Activity activity, int attribute, int fallback) {
+        TypedValue value = new TypedValue();
+        if (!activity.getTheme().resolveAttribute(attribute, value, true)) {
+            return fallback;
+        }
+        if (value.type >= TypedValue.TYPE_FIRST_COLOR_INT
+                && value.type <= TypedValue.TYPE_LAST_COLOR_INT) {
+            return value.data;
+        }
+        return value.resourceId == 0 ? fallback : activity.getColor(value.resourceId);
+    }
+
+    private static int selectableBorderless(Activity activity) {
+        TypedValue background = new TypedValue();
+        return activity.getTheme().resolveAttribute(
+                android.R.attr.selectableItemBackgroundBorderless,
+                background,
+                true) ? background.resourceId : 0;
     }
 
     private static int dp(Activity activity, int value) {

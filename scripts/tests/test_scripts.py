@@ -39,6 +39,23 @@ def index_of(*classes):
     return {cls: list(methods) for cls, methods in classes}
 
 
+def account_sync_index():
+    classes = []
+    for cls, names in preflight.ACCOUNT_SYNC_REQUIRED_METHODS.items():
+        methods = []
+        for name in sorted(names):
+            insns = []
+            if cls.endswith("SamsungAccountOdcConnection;") and name == "bindService":
+                insns = [
+                    ("const-string", 'v0, "com.osp.app.signin"'),
+                    ("invoke-virtual", "v0, v1, v2, Landroid/content/Intent;->setClassName(Ljava/lang/String; Ljava/lang/String;)Landroid/content/Intent;"),
+                    ("invoke-virtual", "v3, v0, v1, v2, Landroid/content/Context;->bindService(Landroid/content/Intent; Landroid/content/ServiceConnection; I)Z"),
+                ]
+            methods.append(method(name, "()V", 0, *insns))
+        classes.append((cls, methods))
+    return index_of(*classes)
+
+
 def heuristic(report, name):
     return next(h for h in report if h["heuristic"] == name)
 
@@ -99,6 +116,20 @@ class RuntimeSourceChecks(unittest.TestCase):
         self.assertIn("mutableMethod.addInstructions(replacement.index, replacement.body)", source)
         self.assertNotIn("mutableMethod.replaceInstructions", source)
 
+    def test_account_transformer_preserves_real_sync_identity(self):
+        source = (self.SHEALTH / "SigninPackageReplacer.kt").read_text(encoding="utf-8")
+        for prefix in preflight.REAL_ACCOUNT_CLASS_PREFIXES:
+            with self.subTest(prefix=prefix):
+                self.assertIn(f'"{prefix}"', source)
+        for cls in preflight.REAL_ACCOUNT_CLASSES:
+            with self.subTest(cls=cls):
+                self.assertIn(f'"{cls}"', source)
+        for method_ref in preflight.REAL_ACCOUNT_METHODS:
+            with self.subTest(method_ref=method_ref):
+                self.assertIn(f'"{method_ref}"', source)
+        self.assertIn("preservesRealAccountClass(classDef.type)", source)
+        self.assertIn('"${classDef.type}->${method.name}" in REAL_ACCOUNT_METHODS', source)
+
     def test_every_feature_patch_depends_on_runtime_settings(self):
         for name in (
             "KnoxBypassPatch.kt",
@@ -116,7 +147,11 @@ class RuntimeSourceChecks(unittest.TestCase):
         settings = (self.EXTENSION / "MorpheSettings.java").read_text(encoding="utf-8")
         self.assertIn('title.setText("Patchs Morphe")', settings)
         self.assertIn("Proxy.newProxyInstance", settings)
-        self.assertIn("setMultiChoiceItems", settings)
+        self.assertIn("Switch[] switches = new Switch[KEYS.length]", settings)
+        self.assertIn("dialog.setContentView(createScreen(activity, dialog, switches))", settings)
+        self.assertIn("toggle.setOnCheckedChangeListener", settings)
+        self.assertIn("WindowManager.LayoutParams.MATCH_PARENT", settings)
+        self.assertNotIn("setMultiChoiceItems", settings)
 
     def test_settings_row_and_promotion_menu_use_targeted_anchors(self):
         settings_patch = (self.SHEALTH / "RuntimeSettingsPatch.kt").read_text(encoding="utf-8")
@@ -215,6 +250,74 @@ class Heuristics(unittest.TestCase):
         self.assertEqual(heuristic(found, "account_provider_fetch")["status"], "OK")
         missing = preflight.run_heuristics(index_of(("Lx/SamsungAccountDataSourceImpl$1;", [method("other", "()V", 0)])), [])
         self.assertEqual(heuristic(missing, "account_provider_fetch")["status"], "NO_TARGET")
+
+
+class AccountSyncChecks(unittest.TestCase):
+    def test_stock_preflight_requires_every_sync_anchor(self):
+        report = preflight.run_heuristics(account_sync_index(), [])
+        anchors = heuristic(report, "account_sync_anchors")
+        self.assertEqual(anchors["status"], "OK")
+        self.assertEqual(anchors["hits"], sum(map(len, preflight.ACCOUNT_SYNC_REQUIRED_METHODS.values())))
+
+        broken = account_sync_index()
+        cls = "Lcom/samsung/android/service/health/server/account/SamsungAccountOdcConnection;"
+        broken[cls] = [m for m in broken[cls] if m.name != "bindService"]
+        anchors = heuristic(preflight.run_heuristics(broken, []), "account_sync_anchors")
+        self.assertEqual(anchors["status"], "NO_TARGET")
+        self.assertIn(f"{cls}->bindService", anchors["classes"])
+
+    def test_real_account_method_scope(self):
+        self.assertTrue(preflight.is_real_account_method(
+            "Lcom/samsung/android/service/health/server/account/SamsungAccountOdcConnection;",
+            "bindService",
+        ))
+        self.assertTrue(preflight.is_real_account_method(
+            "Lcom/osp/app/signin/sasdk/core/SaSDKManager;",
+            "makeConnectedServicesIntent",
+        ))
+        self.assertFalse(preflight.is_real_account_method(
+            "Lcom/osp/app/signin/sasdk/core/SaSDKManager;",
+            "startStandAloneSaApp",
+        ))
+
+    def test_patched_sync_path_rejects_account_rewriting(self):
+        patched = account_sync_index()
+        odc = "Lcom/samsung/android/service/health/server/account/SamsungAccountOdcConnection;"
+        bind = next(m for m in patched[odc] if m.name == "bindService")
+        patched[odc].remove(bind)
+        patched[odc].append(method(
+            "bindService",
+            "()V",
+            0,
+            ("const-string", 'v0, "com.osp.app.signin"'),
+            ("invoke-static", f"v0, {verify.RUNTIME_CLASS}->resolveAccountString(Ljava/lang/String;)Ljava/lang/String;"),
+            ("invoke-virtual", "v0, v1, v2, Landroid/content/Intent;->setClassName(Ljava/lang/String; Ljava/lang/String;)Landroid/content/Intent;"),
+            ("invoke-virtual", "v3, v0, v1, v2, Landroid/content/Context;->bindService(Landroid/content/Intent; Landroid/content/ServiceConnection; I)Z"),
+        ))
+        ok, detail = verify.account_sync_path(patched, require_anchors=True)
+        self.assertFalse(ok)
+        self.assertIn("account resolver", detail)
+
+    def test_patched_sync_path_keeps_real_odc_and_interface_resolvers(self):
+        patched = account_sync_index()
+        patched["Lx/Ui;"] = [method(
+            "onClick",
+            "()V",
+            0,
+            ("const-string", 'v0, "com.osp.app.signin"'),
+            ("invoke-static", f"v0, {verify.RUNTIME_CLASS}->resolveAccountString(Ljava/lang/String;)Ljava/lang/String;"),
+        )]
+        ok, detail = verify.account_sync_path(patched, require_anchors=True)
+        self.assertTrue(ok, detail)
+        self.assertIn("1 interface resolvers retained", detail)
+
+    def test_patched_sync_path_rejects_missing_odc_anchor(self):
+        patched = account_sync_index()
+        cls = "Lcom/samsung/android/service/health/server/account/SamsungAccountOdcConnection;"
+        patched[cls] = [m for m in patched[cls] if m.name != "bindService"]
+        ok, detail = verify.account_sync_path(patched, require_anchors=True)
+        self.assertFalse(ok)
+        self.assertIn("missing", detail)
 
 
 class VerifyChecks(unittest.TestCase):
@@ -352,6 +455,25 @@ class VerifyChecks(unittest.TestCase):
         ok, detail = verify.settings_row_hook(index_of((verify.SETTINGS_ACTIVITY, [after_reuse])))
         self.assertFalse(ok)
         self.assertIn("register", detail)
+
+    def test_settings_screen_requires_full_screen_switches(self):
+        insns = [
+            ("invoke-virtual", "v0, v1, Landroid/app/Dialog;->setContentView(Landroid/view/View;)V"),
+            ("new-instance", "v0, Landroid/widget/ScrollView;"),
+            ("invoke-direct", "v0, v2, Landroid/widget/ScrollView;-><init>(Landroid/content/Context;)V"),
+            ("new-instance", "v1, Landroid/widget/Switch;"),
+            ("invoke-direct", "v1, v2, Landroid/widget/Switch;-><init>(Landroid/content/Context;)V"),
+            ("invoke-virtual", "v1, v2, Landroid/widget/CompoundButton;->setChecked(Z)V"),
+            ("invoke-virtual", "v1, v2, Landroid/widget/CompoundButton;->setOnCheckedChangeListener(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V"),
+            ("invoke-virtual", "v0, v1, v2, Landroid/view/Window;->setLayout(II)V"),
+            ("invoke-virtual", "v0, v1, Landroid/graphics/drawable/GradientDrawable;->setCornerRadius(F)V"),
+        ]
+        index = index_of((verify.SETTINGS_CLASS, [method("show", "()V", 0, *insns)]))
+        self.assertTrue(verify.settings_screen(index)[0])
+        broken = index_of((verify.SETTINGS_CLASS, [method("show", "()V", 0, *insns[:-2])]))
+        ok, detail = verify.settings_screen(broken)
+        self.assertFalse(ok)
+        self.assertIn("Full-screen window", detail)
 
     def test_const_string_hits_count_methods_not_occurrences(self):
         index = index_of(("Lx;", [

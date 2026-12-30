@@ -15,12 +15,32 @@ import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue
 
 internal const val SAMSUNG_ACCOUNT_PACKAGE = "com.osp.app.signin"
 
+private val REAL_ACCOUNT_CLASS_PREFIXES = listOf(
+    "Lcom/samsung/android/sdk/healthdata/privileged/",
+    "Lcom/samsung/android/sdk/mobileservice/",
+    "Lcom/samsung/android/service/health/server/",
+)
+
+private val REAL_ACCOUNT_CLASSES = setOf(
+    "Lcom/samsung/android/service/health/status/SamsungAccountValidationReceiver;",
+    "Lcom/osp/app/signin/sasdk/common/Util;",
+)
+
+private val REAL_ACCOUNT_METHODS = setOf(
+    "Lcom/osp/app/signin/sasdk/core/SaSDKManager;->makeConnectedServicesIntent",
+)
+
+private fun preservesRealAccountClass(classType: String): Boolean =
+    classType in REAL_ACCOUNT_CLASSES || REAL_ACCOUNT_CLASS_PREFIXES.any(classType::startsWith)
+
 private data class StringReplacement(val index: Int, val body: String)
 
 internal fun makeSigninPackageRuntimeConfigurable() {
     val accountFields = mutableSetOf<String>()
     classDefForEach { classDef ->
-        if (classDef.type.startsWith("Lapp/bigyank/extension/")) return@classDefForEach
+        if (classDef.type.startsWith("Lapp/bigyank/extension/") || preservesRealAccountClass(classDef.type)) {
+            return@classDefForEach
+        }
         classDef.fields.forEach { field ->
             val initial = field.initialValue as? StringEncodedValue
             if (initial != null && SAMSUNG_ACCOUNT_PACKAGE in initial.value) {
@@ -31,8 +51,11 @@ internal fun makeSigninPackageRuntimeConfigurable() {
 
     var replacements = 0
     classDefForEach { classDef ->
-        if (classDef.type.startsWith("Lapp/bigyank/extension/")) return@classDefForEach
+        if (classDef.type.startsWith("Lapp/bigyank/extension/") || preservesRealAccountClass(classDef.type)) {
+            return@classDefForEach
+        }
         val methodReplacements = classDef.methods.mapNotNull { method ->
+            if ("${classDef.type}->${method.name}" in REAL_ACCOUNT_METHODS) return@mapNotNull null
             val instructions = method.implementation?.instructions?.toList() ?: return@mapNotNull null
             val bodies = instructions.withIndex().mapNotNull { (index, instruction) ->
                 val reference = (instruction as? ReferenceInstruction)?.reference
