@@ -65,6 +65,7 @@ val returnToAppAfterWebSignInPatch = patch(
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_SHEALTH)
+    dependsOn(morpheRuntimeSettingsPatch)
 
     execute { bringSignInScreenBackOnRedirect() }
 }
@@ -88,6 +89,9 @@ internal fun bringSignInScreenBackOnRedirect() {
     onCreate.addInstructions(
         plan.injectIndex,
         """
+            invoke-static {}, $RUNTIME_CLASS->${RuntimeKey.SIGNIN_RETURN.methodName}()Z
+            move-result v${plan.intRegister}
+            if-eqz v${plan.intRegister}, :refront_disabled
             instance-of v${plan.intRegister}, v${plan.function}, ${plan.receiverClass}
             if-eqz v${plan.intRegister}, :refront_done
             invoke-virtual { v${plan.function} }, ${plan.accessor}
@@ -103,6 +107,8 @@ internal fun bringSignInScreenBackOnRedirect() {
             :refront_done
             invoke-virtual { v${plan.owner} }, Landroid/app/Activity;->finish()V
             return-void
+            :refront_disabled
+            nop
         """.trimIndent(),
     )
     LOG.info(

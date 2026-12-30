@@ -9,9 +9,10 @@ import com.android.tools.smali.dexlib2.iface.Method
  *
  * Null is what every released bundle produced on this path (and what was
  * device-verified): the old `AccountManager` redirect had its account-type
- * string rewritten by [replaceSigninPackageInDex], so it never found an account.
+ * string resolved by [makeSigninPackageRuntimeConfigurable], so it never found an account.
  */
 internal fun stubAccountProviderFetchCalls() = stubMatches(
+    key = RuntimeKey.ACCOUNT,
     classGate = { it.type.contains("SamsungAccountDataSourceImpl") },
     match = { _, method -> if (isAccountProviderFetchCall(method)) StubReturn.NULL else null },
 )

@@ -1,7 +1,7 @@
 package app.bigyank.patches.shealth
 
 import app.bigyank.patches.shared.Constants.COMPATIBILITY_SHEALTH
-import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.classDefByOrNull
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
@@ -59,6 +59,7 @@ val enableHealthDataSharingPatch = patch(
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_SHEALTH)
+    dependsOn(morpheRuntimeSettingsPatch)
 
     execute {
         forceHealthSharingMakerChecks()
@@ -124,9 +125,18 @@ internal fun forceHealthSharingMakerChecks() {
             skipped += "$type->${gate.name}: not found in the mutable class"
             continue
         }
-        // The call stays (it only reads Build.MANUFACTURER); its result reads as "Samsung" here only.
-        replacements.forEach { (index, register) ->
-            mutableMethod.replaceInstruction(index, "const/16 v$register, 0x1")
+        replacements.asReversed().forEach { (index, register) ->
+            mutableMethod.addInstructions(
+                index + 1,
+                """
+                    invoke-static {}, $RUNTIME_CLASS->${RuntimeKey.HEALTH_SHARING.methodName}()Z
+                    move-result t0
+                    if-eqz t0, :morphe_original
+                    const/16 v$register, 0x1
+                    :morphe_original
+                    nop
+                """.trimIndent(),
+            )
         }
         forced += replacements.size
     }

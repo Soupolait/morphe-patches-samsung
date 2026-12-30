@@ -29,7 +29,8 @@ def method(name, descriptor, flags=0, *insns):
     ref = SimpleNamespace(
         get_instructions=lambda: (
             SimpleNamespace(get_name=lambda n=n: n, get_output=lambda o=o: o) for n, o in insns
-        )
+        ),
+        get_code=lambda: None,
     )
     return preflight.DexMethod(name=name, descriptor=descriptor, access_flags=flags, method_ref=ref)
 
@@ -40,6 +41,15 @@ def index_of(*classes):
 
 def heuristic(report, name):
     return next(h for h in report if h["heuristic"] == name)
+
+
+def runtime_guard(key, *body):
+    return [
+        ("invoke-static", f"{{}}, {verify.RUNTIME_CLASS}->{key}()Z"),
+        ("move-result", "v0"),
+        ("if-eqz", "v0, +0000h"),
+        *body,
+    ]
 
 
 class KotlinCoupling(unittest.TestCase):
@@ -68,6 +78,49 @@ class KotlinCoupling(unittest.TestCase):
         as_tuples = [tuple(map(int, t.split("."))) for t in targets]
         self.assertTrue(all(len(t) == 4 for t in as_tuples), targets)
         self.assertEqual(as_tuples, sorted(as_tuples, reverse=True))
+        self.assertIn("7.1.4.003", targets)
+        self.assertIn("6.31.3.013", targets)
+
+
+class RuntimeSourceChecks(unittest.TestCase):
+    ROOT = SCRIPTS.parent
+    SHEALTH = ROOT / "patches/src/main/kotlin/app/bigyank/patches/shealth"
+    EXTENSION = ROOT / "extensions/shealth/src/main/java/app/bigyank/extension/shealth"
+
+    def test_account_resolution_is_bidirectional_and_default_on(self):
+        source = (self.EXTENSION / "MorpheRuntime.java").read_text(encoding="utf-8")
+        self.assertIn("return value.replace(ACCOUNT_PACKAGE, DUMMY_ACCOUNT_PACKAGE);", source)
+        self.assertIn("return value.replace(DUMMY_ACCOUNT_PACKAGE, ACCOUNT_PACKAGE);", source)
+        self.assertIn("store == null || store.getBoolean(key, true)", source)
+
+    def test_account_transformer_replaces_only_the_target_instruction(self):
+        source = (self.SHEALTH / "SigninPackageReplacer.kt").read_text(encoding="utf-8")
+        self.assertIn("mutableMethod.removeInstruction(replacement.index)", source)
+        self.assertIn("mutableMethod.addInstructions(replacement.index, replacement.body)", source)
+        self.assertNotIn("mutableMethod.replaceInstructions", source)
+
+    def test_every_feature_patch_depends_on_runtime_settings(self):
+        for name in (
+            "KnoxBypassPatch.kt",
+            "AccountBypassPatch.kt",
+            "PromotionPatch.kt",
+            "DiagnosticsPatch.kt",
+            "HealthSharingPatch.kt",
+            "SignInReturnPatch.kt",
+        ):
+            with self.subTest(name=name):
+                self.assertIn("dependsOn(morpheRuntimeSettingsPatch)", (self.SHEALTH / name).read_text(encoding="utf-8"))
+        runtime = (self.EXTENSION / "MorpheRuntime.java").read_text(encoding="utf-8")
+        for key in verify.RUNTIME_KEYS:
+            self.assertIn(f"public static boolean {key}()", runtime)
+        settings = (self.EXTENSION / "MorpheSettings.java").read_text(encoding="utf-8")
+        self.assertIn('button.setText("Patchs Morphe")', settings)
+        self.assertIn("setMultiChoiceItems", settings)
+
+    def test_diagnostics_do_not_permanently_rewrite_hosts(self):
+        source = (self.SHEALTH / "DiagnosticsPatch.kt").read_text(encoding="utf-8")
+        self.assertNotIn("replaceStrings", source)
+        self.assertIn("returnRuntimeStringWhenEnabled", source)
 
 
 class FingerprintChecks(unittest.TestCase):
@@ -153,7 +206,12 @@ class Heuristics(unittest.TestCase):
 class VerifyChecks(unittest.TestCase):
     SOURCE = "Lx/SamsungAccountDataSourceImpl$fetchAccountId$2;"
     FETCH = method("invokeSuspend", "(Ljava/lang/Object;)Ljava/lang/Object;", preflight.PUBLIC, ("const-string", '"getSamsungAccountId"'), ("invoke-virtual", "Landroid/content/ContentResolver;->call(Ljava/lang/String;)Ljava/lang/Object;"))
-    NULL_STUB = method("invokeSuspend", "(Ljava/lang/Object;)Ljava/lang/Object;", preflight.PUBLIC, ("const/4", "v0, 0x0"), ("return-object", "v0"))
+    NULL_STUB = method(
+        "invokeSuspend",
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+        preflight.PUBLIC,
+        *runtime_guard("isAccountBypassEnabled", ("const/4", "v1, 0x0"), ("return-object", "v1")),
+    )
 
     def test_stub_shapes(self):
         zero = [("const/4", "v0, 0x0"), ("return", "v0")]
@@ -178,6 +236,52 @@ class VerifyChecks(unittest.TestCase):
                 self.assertEqual(verify.stub_shape(method("m", "()V", 0, *insns)), shape)
         self.assertIsNone(verify.stub_shape(preflight.DexMethod("m", "()V", 0)))
 
+    def test_runtime_stub_shapes(self):
+        cases = [
+            (("const/4", "v1, 0"), ("return", "v1"), "return-zero"),
+            (("const/4", "v1, 0"), ("return-object", "v1"), "return-null"),
+            (("return-void", ""), None, "return-void"),
+            (("const-string", "v1, \"https://example.invalid\""), ("return-object", "v1"), "return-string"),
+            (("sget-object", "v1, Lx;->a:Lx;"), ("return-object", "v1"), "return-field"),
+        ]
+        for first, second, expected in cases:
+            body = [first] + ([second] if second else [])
+            with self.subTest(expected=expected):
+                meth = method("m", "()V", 0, *runtime_guard("isDiagnosticsBlockingEnabled", *body))
+                self.assertEqual(verify.runtime_stub_shape(meth, "isDiagnosticsBlockingEnabled"), expected)
+                self.assertIsNone(verify.runtime_stub_shape(meth, "isAccountBypassEnabled"))
+        runtime_string = method(
+            "m",
+            "()Ljava/lang/String;",
+            0,
+            *runtime_guard(
+                "isDiagnosticsBlockingEnabled",
+                ("invoke-static", f"{{}}, {verify.RUNTIME_CLASS}->blockedAtlasEndpoint()Ljava/lang/String;"),
+                ("move-result-object", "v1"),
+                ("return-object", "v1"),
+            ),
+        )
+        self.assertEqual(
+            verify.runtime_stub_shape(runtime_string, "isDiagnosticsBlockingEnabled"),
+            "return-runtime-string",
+        )
+
+    def test_prepare_index_caches_strings_and_runtime_calls(self):
+        index = index_of(("Lx;", [method(
+            "m",
+            "()V",
+            0,
+            ("const-string", "v0, \"com.osp.app.signin\""),
+            ("invoke-static", f"{{}}, {verify.RUNTIME_CLASS}->resolveAccountString(Ljava/lang/String;)Ljava/lang/String;"),
+        )]))
+        try:
+            verify.prepare_index(index)
+            self.assertEqual(verify.runtime_call_hits(index, "resolveAccountString"), 1)
+            self.assertEqual(verify.const_string_hits(index, "com.osp.app.signin"), 1)
+        finally:
+            verify._STRING_CACHE.clear()
+            verify._CALL_COUNTS.clear()
+
     def test_find_fingerprint(self):
         fp = preflight.Fingerprint("ExampleFingerprint", "Lx/A;", "run", [], "Z", ["I", "Z"])
         m = method("run", "(IZ)Z", 0)
@@ -194,14 +298,21 @@ class VerifyChecks(unittest.TestCase):
         cls = "Lx/promotion/discoverplus/PromotionDiscoverCardViewModel;"
         tag = ("const-string", '"SHEALTH#PromotionDiscoverCardViewModel"')
         live = method("load", "(Lx;Ljava/lang/Object;)Ljava/lang/Object;", preflight.STATIC, tag)
-        stub = method("load", "(Lx;Ljava/lang/Object;)Ljava/lang/Object;", preflight.STATIC, ("sget-object", "v0, Lx;->a:Lx;"), ("return-object", "v0"))
-        # Patcher 2.9 prepends the early exit; the tagged body stays as dead code.
-        prepended = method("load", "(Lx;Ljava/lang/Object;)Ljava/lang/Object;", preflight.STATIC, ("sget-object", "v0, Lu;->a:Lu;"), ("return-object", "v0"), tag)
-        self.assertTrue(verify.promotion_display_path({})[0])  # package absent
+        stub = method(
+            "load",
+            "(Lx;Ljava/lang/Object;)Ljava/lang/Object;",
+            preflight.STATIC,
+            *runtime_guard(
+                "isPromotionBlockingEnabled",
+                ("sget-object", "v1, Lu;->a:Lu;"),
+                ("return-object", "v1"),
+            ),
+            tag,
+        )
+        self.assertTrue(verify.promotion_display_path({})[0])
         self.assertTrue(verify.promotion_display_path(index_of((cls, [stub])))[0])
-        self.assertTrue(verify.promotion_display_path(index_of((cls, [prepended])))[0])
-        self.assertTrue(verify.promotion_display_path(index_of((cls, [stub, live])))[0])  # stub wins, as before
         self.assertFalse(verify.promotion_display_path(index_of((cls, [live])))[0])
+        self.assertFalse(verify.promotion_display_path(index_of((cls, [stub, live])))[0])
         self.assertFalse(verify.promotion_display_path(index_of((cls, [])))[0])
 
     def test_const_string_hits_count_methods_not_occurrences(self):
@@ -220,42 +331,143 @@ class VerifyChecks(unittest.TestCase):
         self.assertEqual(verify.string_value(fake), "x")
 
 
-class DiagnosticsChecks(unittest.TestCase):
-    HOST = "https://dc.di.atlas.samsung.com"
-    ROUTED = "https://dc.di.atlas.samsung.com.invalid"
+class PromotionSurfaceChecks(unittest.TestCase):
+    def test_discover_view_refresh_is_explicitly_hidden(self):
+        guarded = method(
+            "r",
+            "(Landroid/view/View;Ljava/lang/Object;)V",
+            preflight.STATIC,
+            *runtime_guard("hidePromotionView", ("return-void", "")),
+        )
+        live = method("r", "(Landroid/view/View;Ljava/lang/Object;)V", preflight.STATIC, ("return-void", ""))
+        self.assertTrue(verify.promotion_surface_hooks(index_of((verify.DISCOVER_VIEW, [guarded])))[0])
+        ok, detail = verify.promotion_surface_hooks(index_of((verify.DISCOVER_VIEW, [live])))
+        self.assertFalse(ok)
+        self.assertIn("Discover+ view refresh", detail)
 
-    def test_atlas_null_route_verdicts(self):
-        live = index_of(("Lx/SaSdk;", [method("send", "()V", 0, ("const-string", f'"{self.HOST}"'))]))
-        routed = index_of(("Lx/SaSdk;", [method("send", "()V", 0, ("const-string", f'"{self.ROUTED}"'))]))
-        mixed = index_of(("Lx/SaSdk;", [method("send", "()V", 0, ("const-string", f'"{self.ROUTED}"'), ("const-string", f'"{self.HOST}"'))]))
-        self.assertFalse(verify.atlas_null_routed(live)[0])
-        self.assertFalse(verify.atlas_null_routed(mixed)[0])
-        # The host is rewritten in place; a path after it stays.
-        stream = "https://dls.di.atlas.samsung.com.invalid/v3/sdk/stream"
-        self.assertTrue(verify.host_is_null_routed(stream))
-        self.assertTrue(verify.host_is_null_routed(self.ROUTED))
-        self.assertFalse(verify.host_is_null_routed(f"{self.HOST}/v3/sdk/stream"))
-        ok, detail = verify.atlas_null_routed(routed)
+    def test_activity_finish_guard_preserves_super_call(self):
+        guarded = method(
+            "onCreate",
+            "(Landroid/os/Bundle;)V",
+            0,
+            ("invoke-super", "v0, v1, Lx/Base;->onCreate(Landroid/os/Bundle;)V"),
+            *runtime_guard(
+                "isPromotionBlockingEnabled",
+                ("invoke-virtual", "v1, Landroid/app/Activity;->finish()V"),
+                ("return-void", ""),
+            ),
+        )
+        self.assertTrue(verify.activity_finish_guard(guarded))
+        self.assertFalse(verify.activity_finish_guard(method("onCreate", "(Landroid/os/Bundle;)V", 0, ("return-void", ""))))
+
+
+class DiagnosticsChecks(unittest.TestCase):
+    HOST = "https://dls.di.atlas.samsung.com/v3/sdk/stream"
+    TAG = "[DLS SEND] Send :"
+
+    def atlas_index(self, guarded):
+        api_body = runtime_guard(
+            "isDiagnosticsBlockingEnabled",
+            ("invoke-static", f"{{}}, {verify.RUNTIME_CLASS}->blockedAtlasEndpoint()Ljava/lang/String;"),
+            ("move-result-object", "v1"),
+            ("return-object", "v1"),
+        ) if guarded else []
+        sender_body = runtime_guard("isDiagnosticsBlockingEnabled", ("return-void", "")) if guarded else []
+        return index_of(
+            (verify.ATLAS_API, [method("b", "()Ljava/lang/String;", 0, *api_body)]),
+            ("Lfdw;", [method(
+                "d",
+                "()V",
+                0,
+                *sender_body,
+                ("const-string", f'"{self.HOST}"'),
+                ("const-string", f'"{self.TAG}"'),
+            )]),
+        )
+
+    def test_atlas_runtime_guard_verdicts(self):
+        self.assertTrue(verify.atlas_runtime_blocked(self.atlas_index(True))[0])
+        self.assertFalse(verify.atlas_runtime_blocked(self.atlas_index(False))[0])
+        ok, detail = verify.atlas_runtime_blocked({})
         self.assertTrue(ok)
-        self.assertIn("null-routed in 1 methods", detail)
-        ok, detail = verify.atlas_null_routed({})
-        self.assertTrue(ok)
-        self.assertIn("anchor absent", detail)
+        self.assertIn("absent", detail)
 
     def test_diagmon_writer_verdicts(self):
         authority = ("const-string", f'"{verify.DIAGMON_AUTHORITY}"')
-        stubbed = index_of(("Lx/Log;", [method("report", "()V", 0, ("return-void", ""), authority)]))
+        stubbed = index_of(("Lx/Log;", [method(
+            "report",
+            "()V",
+            0,
+            *runtime_guard("isDiagnosticsBlockingEnabled", ("return-void", "")),
+            authority,
+        )]))
         live = index_of(("Lx/Log;", [method("report", "()V", 0, authority, ("return-void", ""))]))
         self.assertTrue(verify.diagmon_writers_stubbed(stubbed)[0])
         self.assertFalse(verify.diagmon_writers_stubbed(live)[0])
-        # Non-void readers and constructors are exempt by design.
         self.assertTrue(verify.diagmon_writers_stubbed(index_of(("Lx/Log;", [
             method("query", "()Ljava/lang/String;", 0, authority),
             method("<init>", "()V", 0, authority, ("return-void", "")),
         ])))[0])
         ok, detail = verify.diagmon_writers_stubbed({})
         self.assertTrue(ok)
-        self.assertIn("anchor absent", detail)
+        self.assertIn("absent", detail)
+
+
+class PrivacyTelemetryChecks(unittest.TestCase):
+    TAG = ("const-string", f'"{verify.UEP_TAG}"')
+
+    def health_index(self, guarded=True):
+        key = "isHealthAnalyticsBlockingEnabled"
+        post_body = runtime_guard(key, ("return-void", "")) if guarded else []
+        queue_body = runtime_guard(key, ("const/4", "v0, 0"), ("return", "v0")) if guarded else []
+        url_body = runtime_guard(
+            key,
+            ("const-string", "v1, \"https://analytics-api.samsunghealthanalytics.com.invalid\""),
+            ("return-object", "v1"),
+        ) if guarded else []
+        worker_body = runtime_guard(key, ("const/4", "v0, 0"), ("return", "v0")) if guarded else []
+        return index_of(
+            ("Lr080;", [
+                method("a", "(IILandroid/os/Bundle;)V", preflight.STATIC, *post_body, self.TAG),
+                method("e", "(Lorg/json/JSONObject;)I", preflight.STATIC, *queue_body, self.TAG),
+                method("b", "()Ljava/lang/String;", preflight.STATIC, *url_body, self.TAG,
+                       ("const-string", '"https://analytics-api.samsunghealthanalytics.com"')),
+            ]),
+            (verify.SYNC_TELEMETRY_WORKER, [method("checkConsent", "()Z", 0, *worker_body)]),
+        )
+
+    def test_health_analytics_guards(self):
+        ok, detail = verify.health_analytics_blocked(self.health_index())
+        self.assertTrue(ok, detail)
+        self.assertFalse(verify.health_analytics_blocked(self.health_index(False))[0])
+
+    def test_firebase_guards(self):
+        key = "isFirebaseAnalyticsBlockingEnabled"
+        methods = [
+            method("logToScion", "(Ljava/lang/String;Landroid/os/Bundle;)V", preflight.STATIC,
+                   *runtime_guard(key, ("return-void", ""))),
+            method("logToFirelog", "(Lx;Lx;Lx;)V", preflight.STATIC,
+                   *runtime_guard(key, ("return-void", ""))),
+            method("deliveryMetricsExportToBigQueryEnabled", "()Z", preflight.STATIC,
+                   *runtime_guard(key, ("const/4", "v0, 0"), ("return", "v0"))),
+        ]
+        self.assertTrue(verify.firebase_analytics_blocked(index_of((verify.FIREBASE_ANALYTICS, methods)))[0])
+        self.assertFalse(verify.firebase_analytics_blocked(index_of((verify.FIREBASE_ANALYTICS, methods[:2])))[0])
+
+    def test_open_telemetry_noop_singleton_guard(self):
+        guarded = method(
+            "a",
+            "()Lsyo;",
+            0,
+            *runtime_guard(
+                "isOpenTelemetryBlockingEnabled",
+                ("sget-object", "v1, Lxs7;->a:Lxs7;"),
+                ("return-object", "v1"),
+            ),
+        )
+        self.assertTrue(verify.open_telemetry_blocked(index_of((verify.BWELL_TELEMETRY, [guarded])))[0])
+        live = method("a", "()Lsyo;", 0, ("sget-object", "v1, Lxs7;->a:Lxs7;"), ("return-object", "v1"))
+        self.assertFalse(verify.open_telemetry_blocked(index_of((verify.BWELL_TELEMETRY, [live])))[0])
 
 
 class HealthSharingChecks(unittest.TestCase):
@@ -276,19 +488,33 @@ class HealthSharingChecks(unittest.TestCase):
         ]))), set())
 
     def test_forced_verdicts(self):
+        def guarded(register="v0", literal="0x1"):
+            return index_of(
+                ("Lal30;", [self.MAKER]),
+                ("Lpxg;", [method(
+                    "run",
+                    "()V",
+                    0,
+                    self.LOG,
+                    self.CALL,
+                    ("move-result", register),
+                    ("invoke-static", f"{{}}, {verify.RUNTIME_CLASS}->isHealthSharingEnabled()Z"),
+                    ("move-result", "v1"),
+                    ("if-eqz", "v1, +0000h"),
+                    ("const/16", f"{register}, {literal}"),
+                    ("nop", ""),
+                )]),
+            )
+
         live = index_of(("Lal30;", [self.MAKER]), ("Lpxg;", [method("run", "()V", 0, self.LOG, self.CALL, ("move-result", "v0"))]))
-        forced = index_of(("Lal30;", [self.MAKER]), ("Lpxg;", [method("run", "()V", 0, self.LOG, self.CALL, ("const/16", "v0, 0x1"))]))
+        old_forced = index_of(("Lal30;", [self.MAKER]), ("Lpxg;", [method("run", "()V", 0, self.LOG, self.CALL, ("const/16", "v0, 0x1"))]))
         self.assertFalse(verify.health_sharing_forced(live)[0])
-        ok, detail = verify.health_sharing_forced(forced)
-        self.assertTrue(ok)
-        self.assertIn("forced (1 maker results read Samsung)", detail)
-        # androguard renders the const/16 literal in decimal.
-        decimal = index_of(("Lal30;", [self.MAKER]), ("Lpxg;", [method("run", "()V", 0, self.LOG, self.CALL, ("const/16", "v10, 1"))]))
-        self.assertTrue(verify.health_sharing_forced(decimal)[0])
-        # Any other forced value is not the patch's result.
-        other = index_of(("Lal30;", [self.MAKER]), ("Lpxg;", [method("run", "()V", 0, self.LOG, self.CALL, ("const/16", "v0, 0"))]))
-        self.assertFalse(verify.health_sharing_forced(other)[0])
-        # A gate whose maker call is missing (inlined) is drift, not success.
+        self.assertFalse(verify.health_sharing_forced(old_forced)[0])
+        ok, detail = verify.health_sharing_forced(guarded())
+        self.assertTrue(ok, detail)
+        self.assertIn("1 maker results conditionally read Samsung", detail)
+        self.assertTrue(verify.health_sharing_forced(guarded("v10", "1"))[0])
+        self.assertFalse(verify.health_sharing_forced(guarded(literal="0"))[0])
         self.assertFalse(verify.health_sharing_forced(index_of(("Lal30;", [self.MAKER]), ("Lpxg;", [method("run", "()V", 0, self.LOG)])))[0])
         ok, detail = verify.health_sharing_forced({})
         self.assertTrue(ok)
@@ -310,6 +536,9 @@ class SignInReturnChecks(unittest.TestCase):
     ]
     # The patch's block, as androguard renders it: ints stay in v1, references in v0/v3.
     BLOCK = [
+        ("invoke-static", f"{{}}, {verify.RUNTIME_CLASS}->isSignInReturnEnabled()Z"),
+        ("move-result", "v1"),
+        ("if-eqz", "v1, +0000h"),
         ("instance-of", "v1, v0, Lp54;"),
         ("if-eqz", "v1, +0019h"),
         ("invoke-virtual", f"v0, {ACCESSOR}"),
@@ -324,6 +553,7 @@ class SignInReturnChecks(unittest.TestCase):
         ("invoke-virtual", "v2, v3, Landroid/app/Activity;->startActivity(Landroid/content/Intent;)V"),
         ("invoke-virtual", "v2, Landroid/app/Activity;->finish()V"),  # the block's own finish
         ("return-void", ""),
+        ("nop", ""),
     ]
     STOCK_TAIL = [("invoke-virtual", "v2, Landroid/app/Activity;->finish()V"), ("return-void", "")]
 
@@ -371,15 +601,15 @@ class SignInReturnChecks(unittest.TestCase):
         self.assertTrue(verify.signin_return_refront(self.receiver())[0])
         self.assertTrue(verify.signin_return_refront({})[0])
         # CLEAR_TOP without SINGLE_TOP would recreate the sign-in screen.
-        self.assertTrue(verify.signin_return_refront(self.receiver(*self.patched({9: ("const/high16", "v1, 0x64000000")})))[0])
-        alone = self.receiver(*self.patched({9: ("const/high16", "v1, 268435456")}))
+        self.assertTrue(verify.signin_return_refront(self.receiver(*self.patched({12: ("const/high16", "v1, 0x64000000")})))[0])
+        alone = self.receiver(*self.patched({12: ("const/high16", "v1, 268435456")}))
         self.assertIn("CLEAR_TOP | SINGLE_TOP", verify.signin_return_refront(alone)[1])
         # Every register keeps its role: an int in the reference register is not the patch's block.
-        mixed = self.receiver(*self.patched({0: ("instance-of", "v3, v0, Lp54;")}))
+        mixed = self.receiver(*self.patched({3: ("instance-of", "v3, v0, Lp54;")}))
         self.assertIn("do not keep their roles", verify.signin_return_refront(mixed)[1])
         # A block that no longer type-checks the bound screen differs from the patch's.
-        unchecked = self.receiver(*self.patched({4: ("nop", "")}))
-        self.assertIn("differs at instruction 4", verify.signin_return_refront(unchecked)[1])
+        unchecked = self.receiver(*self.patched({7: ("nop", "")}))
+        self.assertIn("differs at instruction 7", verify.signin_return_refront(unchecked)[1])
         # The stock finish must still follow the block.
         truncated = self.receiver(*self.STOCK[:5], *self.BLOCK)
         self.assertFalse(verify.signin_return_refront(truncated)[0])

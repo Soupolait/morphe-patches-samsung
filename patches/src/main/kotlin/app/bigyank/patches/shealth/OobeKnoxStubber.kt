@@ -13,6 +13,7 @@ import com.android.tools.smali.dexlib2.iface.Method
  * `apply_shealth_knox_bypass.py`.
  */
 internal fun stubOobeKnoxGates() = stubMatches(
+    key = RuntimeKey.KNOX,
     classGate = { true },
     match = { classDef, method ->
         when {

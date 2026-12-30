@@ -1,5 +1,8 @@
 # Audit: morphe-patches-samsung vs SamsungAppsPatcher
 
+> [!NOTE]
+> **Historical audit:** the comparison below reviews v1.0.15 / Health 6.32.0.001. For the current runtime revision on Health 7.1.4.003, see [FEASIBILITY.md](FEASIBILITY.md) and [README.md](README.md); those documents supersede the old inventory wherever they differ. The current revision adds seven patch entries, persistent runtime switches, explicit promotion-view hooks and identified UEP/Firebase/OpenTelemetry guards. It is desktop/static-verified only and does not claim a Watch4/7 sync fix.
+
 Comparison of this Morphe patch bundle against the original PC-side patcher ([SamsungAppsPatcher](https://github.com/adil192/SamsungAppsPatcher), fork: [bigyank/SamsungAppsPatcher](https://github.com/bigyank/SamsungAppsPatcher)).
 
 **Audit date:** June 2026  

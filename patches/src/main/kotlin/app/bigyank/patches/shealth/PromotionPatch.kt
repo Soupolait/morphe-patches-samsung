@@ -4,18 +4,21 @@ import app.morphe.patcher.patch.patch
 import app.bigyank.patches.shared.Constants.COMPATIBILITY_SHEALTH
 
 /**
- * Hide the Discover+ promotion (ad) card on the Health home screen.
+ * Hide the identified commercial surfaces on Health 7.1.4.003.
  *
- * Content-scanned against the promotion package's stable log tag; no-ops on
- * builds that ship no promotion display path (same policy as the OOBE scans).
+ * Content-scanned against stable promotion tags and view classes; no-ops on
+ * builds whose promotion display paths have drifted.
  */
 @Suppress("unused")
 val hideHomePromotionPanelPatch = patch(
     name = "Hide home promotion panel",
-    description = "Removes the Discover+ advertising card from the home screen by replicating the app's own offline early-exit in the promotion load path. No-ops on builds without the promotion package.",
+    description = "Runtime-blocks the identified Home/Discover+ promotions, Calm Premium and coupon " +
+        "surfaces on Health 7.1.4.003, including view reinflation and network responses. " +
+        "Missing or drifted anchors no-op on other builds.",
     default = true,
 ) {
     compatibleWith(COMPATIBILITY_SHEALTH)
+    dependsOn(morpheRuntimeSettingsPatch)
 
     execute {
         stubPromotionDisplayPath()

@@ -10,6 +10,7 @@ import com.android.tools.smali.dexlib2.iface.Method
  * Stable `SakChecker.isSupported` stays fingerprinted separately.
  */
 internal fun stubObfuscatedSakCheckers() = stubMatches(
+    key = RuntimeKey.KNOX,
     classGate = { !it.type.contains("service/health/security/sak/SakChecker") },
     match = { _, method -> if (isObfuscatedSakSupported(method)) StubReturn.ZERO else null },
 )

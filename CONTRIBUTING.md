@@ -28,9 +28,15 @@ patches/src/main/kotlin/app/bigyank/patches/shealth/
 ├── OobeKnoxStubber.kt       # content-scanned OOBE Knox/root gate stubs
 ├── SakSupportedStubber.kt   # content-scanned obfuscated isSakSupported stubs
 ├── AccountProviderStubber.kt# content-scanned 7.x account fetch null stub
-├── PromotionPanelStubber.kt # content-scanned Discover+ ad card display-path stub
-└── SigninPackageReplacer.kt # dex string/field com.osp.app.signin → com.notsamsung.dummy
+├── PromotionPanelStubber.kt # runtime promotion/view/network guards
+├── DiagnosticsPatch.kt      # runtime Atlas/DiagMon/UEP/Firebase/OpenTelemetry guards
+├── HealthSharingPatch.kt    # conditional sharing maker-check results
+├── SignInReturnPatch.kt     # conditional browser sign-in re-front
+├── RuntimeSettingsPatch.kt  # settings-button injection and common extension
+└── SigninPackageReplacer.kt # bidirectional runtime account-string resolver
 ```
+
+The Android extension sources are under `extensions/shealth/src/main/`; `extensions/proguard-rules.pro` keeps their runtime method names stable.
 
 ## Patch design notes
 
@@ -40,7 +46,15 @@ The Knox patch stubs **16 stable SDK methods** (fingerprints) plus **OOBE/root g
 
 The account patch is **dex-only** by design. Do not re-add `resourcePatch` for manifest/res replacement — it causes OOM on ~300 MB Health APKs during on-device patching.
 
-Prefer **new fingerprints** for stable SDK methods; use **targeted dex scans** only for obfuscated app code (OOBE pattern established in `OobeKnoxStubber.kt`).
+## Runtime extension and conditional stubs
+
+The common `extensions/shealth.mpe` extension contains `MorpheRuntime` and `MorpheSettings`. Feature patches depend on `morpheRuntimeSettingsPatch`; preference defaults are `true` so existing default-on behavior is preserved. The first verified target for the new promotion/privacy hooks is Health **7.1.4.003**.
+
+Use the helpers in `BytecodeStubUtils.kt` for conditional returns and view hooks. Do not restore permanent host rewriting or global account-string replacement. `MutableMethod.replaceInstructions(index, smali)` removes as many original instructions as the replacement contains; when replacing one instruction with a larger block, call `removeInstruction(index)` once and then `addInstructions(index, smali)`. Insert multiple sites in descending index order.
+
+Keep temporary registers type-correct, preserve `move-result` pairing, and read back branch targets after patching. Knox/account targets fail loudly; promotion, diagnostics, sharing and sign-in return fail soft with a log message.
+
+Prefer **new fingerprints** for stable SDK methods; use **targeted dex scans** only for obfuscated app code (OOBE pattern established in `OobeKnoxStubber.kt`). Do not claim device support from a successful desktop build alone. Record desktop/static evidence separately from on-device results and document the Watch trusted-peer limitation when discussing sync.
 
 ## Tooling
 
