@@ -37,7 +37,7 @@ https://github.com/Soupolait/morphe-patches-samsung
 ## Patches
 
 <!-- PATCHES_START EXPANDED -->
-> **Development bundle 1.9.0** — 7 patches total
+> **[v1.0.0](https://github.com/Soupolait/morphe-patches-samsung/releases/tag/v1.0.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;7 patches total
 <details open>
 <summary>📦 Samsung Health&nbsp;&nbsp;•&nbsp;&nbsp;7 patches</summary>
 <br>
@@ -47,19 +47,20 @@ https://github.com/Soupolait/morphe-patches-samsung
 | 7.1.4.003 | 7.00.6.011 | 7.00.0.107 | 6.32.0.001 | 6.31.3.013 |
 | :---: | :---: | :---: | :---: | :---: |
 
-🧪 **Any other build** (experimental): unconfirmed; anchors that drift no-op where the patch is designed to fail soft.
+🧪 **Any other build** (experimental): Unconfirmed build — not verified to work. Try it and please report back.
 
 | 💊&nbsp;Patch | 📜&nbsp;Description | ⚙️&nbsp;Options |
 |----------|----------------|-----------|
-| [Bypass Samsung Account provider checks](#bypass-samsung-account-provider-checks) | Runtime-configurable Samsung Account package resolution and provider stubs for re-signed builds. The account switch may require an app restart. | Runtime switch |
-| [Disable Knox integrity checks](#disable-knox-integrity-checks) | Bypass Knox, root, warranty bit, and SAK checks so Samsung Health runs on Knox-tripped devices (0x1) without root. | Runtime switch; restart may be needed |
-| [Disable Samsung diagnostics](#disable-samsung-diagnostics) | Runtime switches for identified Samsung Atlas, DiagMon, Health/UEP, Firebase Messaging and OpenTelemetry/BWell senders on Health 7.1.4.003. | Three runtime switches |
-| [Health data sharing on non-Samsung phones](#health-data-sharing-on-non-samsung-phones) | Conditionally lets sharing screens read the device-maker check as Samsung while leaving the app-wide check and country rules unchanged. | Runtime switch |
-| [Hide home promotion panel](#hide-home-promotion-panel) | Runtime-blocks identified Home/Discover+ promotions, the Promotions menu, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. | Runtime switch |
-| [Morphe runtime settings](#runtime-settings) | Adds a **Patchs Morphe** row and persistent runtime switches to Samsung Health settings. | Required for runtime controls |
-| [Return to Health after browser sign-in](#return-to-health-after-browser-sign-in) | Conditionally brings Health back in front when the browser hands over the sign-in result. | Runtime switch |
+| [Bypass Samsung Account provider checks](#bypass-samsung-account-provider-checks) | Runtime-configurable Samsung Account package resolution and provider stubs for re-signed builds. The account switch may require an app restart. |  |
+| [Disable Knox integrity checks](#disable-knox-integrity-checks) | Bypass Knox, root, warranty bit, and SAK checks so Samsung Health runs on Knox-tripped devices (0x1) without root. |  |
+| [Disable Samsung diagnostics](#disable-samsung-diagnostics) | Adds runtime switches for the identified Samsung Atlas, DiagMon, Health/UEP, Firebase Messaging and OpenTelemetry/BWell senders on Health 7.1.4.003. Default-on; missing or drifted anchors no-op without affecting the other patches. |  |
+| [Health data sharing on non-Samsung phones](#health-data-sharing-on-non-samsung-phones) | Lets Health data sharing open on non-Samsung phones: the sharing screens' device-maker checks read as Samsung while every other maker check is untouched, and Samsung's country check stays. No-op on Samsung phones and on builds where the sharing checks are absent or shaped differently. |  |
+| [Hide home promotion panel](#hide-home-promotion-panel) | Runtime-blocks the identified Home/Discover+ promotions, Promotions menu, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. Missing or drifted anchors no-op on other builds. |  |
+| [Morphe runtime settings](#morphe-runtime-settings) | Adds a Patchs Morphe row to Samsung Health settings with persistent runtime toggles. |  |
+| [Return to Health after browser sign-in](#return-to-health-after-browser-sign-in) | After you sign in through the browser tab, Health stays behind the tab until you close it. Brings Health back to the front as soon as the browser hands the result back, dismissing the tab. No-ops on builds where the sign-in hand-off is shaped differently. |  |
 
 </details>
+
 <!-- PATCHES_END -->
 
 All patches default **on**. The new commercial/telemetry hooks are verified only on **7.1.4.003**. Older targets retain their previous fail-soft behavior but are not verified for this revision.
