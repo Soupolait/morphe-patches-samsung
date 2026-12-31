@@ -1,3 +1,9 @@
+## [1.3.0](https://github.com/Soupolait/morphe-patches-samsung/compare/v1.2.0...v1.3.0) (2026-12-31)
+
+### ✨ New Features
+
+* add OpenStreetMap map runtime ([a6ed053](https://github.com/Soupolait/morphe-patches-samsung/commit/a6ed053050410d6e7f17c2d7aa2c03d432cdd3b0))
+
 ## [1.2.0](https://github.com/Soupolait/morphe-patches-samsung/compare/v1.1.1...v1.2.0) (2026-12-31)
 
 ### ✨ New Features
