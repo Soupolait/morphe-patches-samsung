@@ -1,3 +1,9 @@
+## [1.2.0](https://github.com/Soupolait/morphe-patches-samsung/compare/v1.1.1...v1.2.0) (2026-12-31)
+
+### ✨ New Features
+
+* expand Samsung Health privacy controls ([a675c11](https://github.com/Soupolait/morphe-patches-samsung/commit/a675c119ef8c5b916dea5356e0f460654e1af5ed))
+
 ## [1.1.1](https://github.com/Soupolait/morphe-patches-samsung/compare/v1.1.0...v1.1.1) (2026-12-31)
 
 ### 🐛 Bug Fixes

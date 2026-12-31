@@ -37,7 +37,7 @@ https://github.com/Soupolait/morphe-patches-samsung
 ## Patches
 
 <!-- PATCHES_START EXPANDED -->
-> **[v1.1.1](https://github.com/Soupolait/morphe-patches-samsung/releases/tag/v1.1.1)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;7 patches total
+> **[v1.2.0](https://github.com/Soupolait/morphe-patches-samsung/releases/tag/v1.2.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;7 patches total
 <details open>
 <summary>📦 Samsung Health&nbsp;&nbsp;•&nbsp;&nbsp;7 patches</summary>
 <br>
@@ -53,7 +53,7 @@ https://github.com/Soupolait/morphe-patches-samsung
 |----------|----------------|-----------|
 | [Bypass Samsung Account provider checks](#bypass-samsung-account-provider-checks) | Runtime-configurable account provider stubs and interface package resolution. Real account, token and sync services are preserved; root mount is recommended. The account switch may require an app restart. |  |
 | [Disable Knox integrity checks](#disable-knox-integrity-checks) | Bypass Knox, root, warranty bit, and SAK checks so Samsung Health runs on Knox-tripped devices (0x1) without root. |  |
-| [Disable Samsung diagnostics](#disable-samsung-diagnostics) | Adds runtime switches for the identified Samsung Atlas, DiagMon, Health/UEP, Firebase Messaging and OpenTelemetry/BWell senders on Health 7.1.4.003. Default-on; missing or drifted anchors no-op without affecting the other patches. |  |
+| [Disable Samsung diagnostics](#disable-samsung-diagnostics) | Adds runtime switches for identified Samsung Atlas, DiagMon, Health/UEP/Insight, Firebase, OpenTelemetry/BWell, AI/Healix, HTTP logging and precise-location paths on Health 7.1.4.003. Default-on; missing or drifted anchors no-op without affecting the other patches. |  |
 | [Health data sharing on non-Samsung phones](#health-data-sharing-on-non-samsung-phones) | Lets Health data sharing open on non-Samsung phones: the sharing screens' device-maker checks read as Samsung while every other maker check is untouched, and Samsung's country check stays. No-op on Samsung phones and on builds where the sharing checks are absent or shaped differently. |  |
 | [Hide home promotion panel](#hide-home-promotion-panel) | Runtime-blocks the identified Home/Discover+ promotions, Promotions menu, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. Missing or drifted anchors no-op on other builds. |  |
 | [Morphe runtime settings](#morphe-runtime-settings) | Adds a Patchs Morphe row to Samsung Health settings with persistent runtime toggles. |  |
