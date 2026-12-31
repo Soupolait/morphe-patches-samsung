@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import re
 import sys
@@ -41,6 +42,11 @@ ACCOUNT_SOURCE = "SamsungAccountDataSourceImpl"
 PROMOTION_TAG = "SHEALTH#PromotionDiscoverCardViewModel"
 RUNTIME_CLASS = "Lapp/bigyank/extension/shealth/MorpheRuntime;"
 SETTINGS_CLASS = "Lapp/bigyank/extension/shealth/MorpheSettings;"
+OSM_RUNTIME_CLASS = "Lapp/bigyank/extension/shealth/OsmMapRuntime;"
+SUPPORT_MAP_FRAGMENT = "Lcom/google/android/gms/maps/SupportMapFragment;"
+MAP_VIEW = "Lcom/google/android/gms/maps/MapView;"
+GOOGLE_MAP = "Lcom/google/android/gms/maps/GoogleMap;"
+SNAPSHOT_CALLBACK = "Lcom/google/android/gms/maps/GoogleMap$SnapshotReadyCallback;"
 SETTINGS_ACTIVITY = "Lcom/samsung/android/app/shealth/home/settings/HomeSettingsMainActivity;"
 DASHBOARD_FRAGMENT = "Lcom/samsung/android/app/shealth/app/DashboardFragment;"
 PROMOTION_MENU_ID = 0x7F0A10DB
@@ -82,6 +88,7 @@ RUNTIME_KEYS = [
     "isAiHealthDataBlockingEnabled",
     "isNetworkLogBlockingEnabled",
     "isPreciseLocationBlockingEnabled",
+    "isOpenStreetMapEnabled",
 ]
 REFRONT_BLOCK = [
     ("invoke-static", "MorpheRuntime;->isSignInReturnEnabled()Z"),
@@ -131,7 +138,7 @@ def prepare_index(index: dict) -> None:
                 if not ins.get_name().startswith("invoke-"):
                     continue
                 out = ins.get_output() or ""
-                for class_name in (RUNTIME_CLASS, SETTINGS_CLASS):
+                for class_name in (RUNTIME_CLASS, SETTINGS_CLASS, OSM_RUNTIME_CLASS):
                     marker = f"{class_name}->"
                     if marker in out:
                         method_name = out.split(marker, 1)[1].split("(", 1)[0]
@@ -1030,6 +1037,173 @@ def signin_return_refront(index: dict) -> tuple[bool, str]:
     return True, f"conditional re-front block in place ({accessor_out})"
 
 
+def _osm_method(index: dict, cls: str, name: str, descriptor: str) -> DexMethod | None:
+    return next((m for m in index.get(cls, []) if m.name == name and m.descriptor == descriptor), None)
+
+
+def _osm_call(ins, name: str, descriptor: str | None = None) -> bool:
+    out = ins.get_output() or ""
+    return (
+        ins.get_name().startswith("invoke-")
+        and f"{OSM_RUNTIME_CLASS}->{name}(" in out
+        and (descriptor is None or descriptor in out)
+    )
+
+
+def _osm_entry_hook(meth: DexMethod | None, name: str, descriptor: str, register_count: int) -> bool:
+    ins_list = instructions_of(meth)
+    if not ins_list or not _osm_call(ins_list[0], name, descriptor):
+        return False
+    regs = registers(ins_list[0].get_output() or "")
+    return len(regs) == register_count and len(set(regs)) == register_count
+
+
+def _osm_snapshot_guard(meth: DexMethod | None) -> bool:
+    ins_list = instructions_of(meth)
+    if len(ins_list) < 5 or not _osm_call(
+        ins_list[0], "shouldSkipSnapshot", "(Ljava/lang/Object; Ljava/lang/Object;)Z"
+    ):
+        return False
+    call_regs = registers(ins_list[0].get_output() or "")
+    if len(call_regs) != 2 or len(set(call_regs)) != 2:
+        return False
+    if ins_list[1].get_name() != "move-result" or ins_list[2].get_name() != "if-eqz":
+        return False
+    if ins_list[3].get_name() != "return-void" or ins_list[4].get_name() != "nop":
+        return False
+    result_regs = registers_before_ref(ins_list[1].get_output() or "")
+    branch_regs = registers_before_ref(ins_list[2].get_output() or "")
+    if len(result_regs) != 1 or result_regs != branch_regs:
+        return False
+    lengths = [getattr(ins, "get_length", lambda: None)() for ins in ins_list]
+    if all(isinstance(length, int) for length in lengths):
+        offsets = [sum(lengths[:i]) // 2 for i in range(len(ins_list))]
+        relative = _branch_offset(ins_list[2].get_output() or "")
+        if relative is None or offsets[2] + relative != offsets[4]:
+            return False
+    return True
+
+
+def open_street_map_installed(index: dict) -> tuple[bool, str]:
+    runtime_methods = index.get(OSM_RUNTIME_CLASS, [])
+    if not runtime_methods:
+        return False, "OpenStreetMap runtime absent"
+    required_runtime_methods = {
+        "beginMapView",
+        "wrapMapView",
+        "wrapDirectMapView",
+        "bindGoogleMap",
+        "resolveMapType",
+        "addPolyline",
+        "addMarker",
+        "addCircle",
+        "clearMap",
+        "shouldSkipSnapshot",
+        "destroyMapView",
+        "registerDirectLifecycle",
+        "setGoogleMapType",
+    }
+    present_runtime_methods = {m.name for m in runtime_methods}
+    missing_runtime_methods = sorted(required_runtime_methods - present_runtime_methods)
+    if missing_runtime_methods:
+        return False, f"OpenStreetMap runtime methods missing: {missing_runtime_methods}"
+    for needle in (
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+        "© OpenStreetMap contributors",
+        "shealthClear",
+    ):
+        if const_string_hits(index, needle) == 0:
+            return False, f"OpenStreetMap runtime string missing: {needle}"
+
+    fragment_create = _osm_method(
+        index,
+        SUPPORT_MAP_FRAGMENT,
+        "onCreateView",
+        "(Landroid/view/LayoutInflater; Landroid/view/ViewGroup; Landroid/os/Bundle;)Landroid/view/View;",
+    )
+    if not _osm_entry_hook(fragment_create, "beginMapView", "(Ljava/lang/Object;)V", 1):
+        return False, "SupportMapFragment owner is not captured at onCreateView entry"
+    fragment_ins = instructions_of(fragment_create)
+    wrap_indices = [i for i, ins in enumerate(fragment_ins) if _osm_call(ins, "wrapMapView", "(Landroid/view/View;)")]
+    if len(wrap_indices) != 1:
+        return False, "SupportMapFragment must have exactly one one-argument wrapMapView call"
+    wrap_index = wrap_indices[0]
+    if wrap_index + 2 >= len(fragment_ins):
+        return False, "SupportMapFragment wrap has no result/return pair"
+    if fragment_ins[wrap_index + 1].get_name() != "move-result-object" or fragment_ins[wrap_index + 2].get_name() != "return-object":
+        return False, "SupportMapFragment wrap does not feed the actual return register"
+    wrap_regs = registers(fragment_ins[wrap_index].get_output() or "")
+    result_regs = registers_before_ref(fragment_ins[wrap_index + 1].get_output() or "")
+    return_regs = registers_before_ref(fragment_ins[wrap_index + 2].get_output() or "")
+    if len(wrap_regs) != 1 or wrap_regs != result_regs or result_regs != return_regs:
+        return False, "SupportMapFragment wrap/register roles are inconsistent"
+    fragment_destroy = _osm_method(index, SUPPORT_MAP_FRAGMENT, "onDestroyView", "()V")
+    if not _osm_entry_hook(fragment_destroy, "destroyMapView", "(Ljava/lang/Object;)V", 1):
+        return False, "SupportMapFragment.onDestroyView cleanup is missing"
+
+    overlay_methods = (
+        ("addPolyline", "(Lcom/google/android/gms/maps/model/PolylineOptions;)Lcom/google/android/gms/maps/model/Polyline;", "addPolyline"),
+        ("addMarker", "(Lcom/google/android/gms/maps/model/MarkerOptions;)Lcom/google/android/gms/maps/model/Marker;", "addMarker"),
+        ("addCircle", "(Lcom/google/android/gms/maps/model/CircleOptions;)Lcom/google/android/gms/maps/model/Circle;", "addCircle"),
+    )
+    for method_name, descriptor, runtime_name in overlay_methods:
+        if not _osm_entry_hook(
+            _osm_method(index, GOOGLE_MAP, method_name, descriptor),
+            runtime_name,
+            "(Ljava/lang/Object; Ljava/lang/Object;)V",
+            2,
+        ):
+            return False, f"GoogleMap.{method_name} overlay hook is missing or has aliased registers"
+    if not _osm_entry_hook(_osm_method(index, GOOGLE_MAP, "clear", "()V"), "clearMap", "(Ljava/lang/Object;)V", 1):
+        return False, "GoogleMap.clear hook is missing"
+    map_type = _osm_method(index, GOOGLE_MAP, "setMapType", "(I)V")
+    map_type_ins = instructions_of(map_type)
+    if len(map_type_ins) < 3 or not _osm_call(map_type_ins[0], "resolveMapType", "(Ljava/lang/Object; I)I"):
+        return False, "GoogleMap.setMapType resolver is missing"
+    map_type_regs = registers(map_type_ins[0].get_output() or "")
+    if len(map_type_regs) != 2 or len(set(map_type_regs)) != 2:
+        return False, "GoogleMap.setMapType resolver registers are aliased"
+    if map_type_ins[1].get_name() != "move-result":
+        return False, "GoogleMap.setMapType resolver result is not consumed"
+    if registers_before_ref(map_type_ins[1].get_output() or "") != [map_type_regs[1]]:
+        return False, "GoogleMap.setMapType resolver does not replace the requested type register"
+    snapshot_one = _osm_method(index, GOOGLE_MAP, "snapshot", f"({SNAPSHOT_CALLBACK})V")
+    snapshot_two = _osm_method(index, GOOGLE_MAP, "snapshot", f"({SNAPSHOT_CALLBACK} Landroid/graphics/Bitmap;)V")
+    if not _osm_snapshot_guard(snapshot_one) or not _osm_snapshot_guard(snapshot_two):
+        return False, "GoogleMap snapshot guards or branch targets are invalid"
+
+    direct_create = _osm_method(index, MAP_VIEW, "onCreate", "(Landroid/os/Bundle;)V")
+    if not _osm_entry_hook(direct_create, "wrapDirectMapView", "(Ljava/lang/Object;)Landroid/view/View;", 1):
+        return False, "MapView.onCreate direct wrapping is missing"
+    direct_destroy = _osm_method(index, MAP_VIEW, "onDestroy", "()V")
+    if direct_destroy is not None:
+        if not _osm_entry_hook(direct_destroy, "destroyMapView", "(Ljava/lang/Object;)V", 1):
+            return False, "MapView.onDestroy cleanup is missing"
+    else:
+        attach_methods = {
+            m.name
+            for cls, methods in index.items()
+            if cls.startswith(OSM_RUNTIME_CLASS[:-1] + "$")
+            for m in methods
+        }
+        if not {"onViewAttachedToWindow", "onViewDetachedFromWindow"}.issubset(attach_methods):
+            return False, "direct MapView attach-state cleanup is missing"
+
+    callbacks = [
+        (cls, m)
+        for cls, methods in index.items()
+        for m in methods
+        if m.name == "onMapReady" and m.descriptor == f"({GOOGLE_MAP})V" and instructions_of(m)
+    ]
+    if not callbacks:
+        return False, "no concrete onMapReady callbacks found"
+    for cls, callback in callbacks:
+        if not _osm_entry_hook(callback, "bindGoogleMap", "(Ljava/lang/Object; Ljava/lang/Object;)V", 2):
+            return False, f"onMapReady binding is missing or has aliased registers: {cls}"
+    return True, f"fragment=3, GoogleMap=7, direct=1, callbacks={len(callbacks)}, runtime strings and cleanup present"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--original", required=True, type=Path)
@@ -1042,7 +1216,7 @@ def main() -> int:
             sys.exit(f"FATAL: APK not found: {path}")
     print(f"Verifying patched APK: {args.patched.name}")
     print("Indexing patched dex…", file=sys.stderr)
-    patched_index, _ = load_dex_index(args.patched)
+    patched_index, patched_dex_buffers = load_dex_index(args.patched)
     prepare_index(patched_index)
     fingerprints = parse_fingerprints()
     mark_optional(fingerprints)
@@ -1133,6 +1307,24 @@ def main() -> int:
     if not return_ok:
         hard_fail.append("signin_return_refront")
 
+    osm_ok, osm_detail = open_street_map_installed(patched_index)
+    print(f"OpenStreetMap: {'OK' if osm_ok else 'FAIL'} — {osm_detail}")
+    if not osm_ok:
+        hard_fail.append("open_street_map_installed")
+
+    print("Indexing original dex for the OpenStreetMap negative control…", file=sys.stderr)
+    del patched_index, patched_dex_buffers
+    prepare_index({})
+    gc.collect()
+    original_index, original_dex_buffers = load_dex_index(args.original)
+    prepare_index(original_index)
+    stock_osm_ok, stock_osm_detail = open_street_map_installed(original_index)
+    stock_rejected = not stock_osm_ok
+    print(f"OpenStreetMap stock negative control: {'OK' if stock_rejected else 'FAIL'} — {stock_osm_detail}")
+    if not stock_rejected:
+        hard_fail.append("open_street_map_stock_negative_control")
+    del original_index, original_dex_buffers
+
     report = {
         "original": str(args.original),
         "patched": str(args.patched),
@@ -1155,6 +1347,8 @@ def main() -> int:
         "telemetry": {name: {"ok": ok, "detail": detail} for name, (ok, detail) in diagnostic_checks.items()},
         "health_sharing_forced": {"ok": share_ok, "detail": share_detail},
         "signin_return_refront": {"ok": return_ok, "detail": return_detail},
+        "open_street_map": {"ok": osm_ok, "detail": osm_detail},
+        "open_street_map_stock_negative_control": {"ok": stock_rejected, "detail": stock_osm_detail},
         "hard_failures": hard_fail,
     }
     if args.json_out:

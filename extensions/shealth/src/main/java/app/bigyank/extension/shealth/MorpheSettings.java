@@ -40,6 +40,7 @@ public final class MorpheSettings {
             MorpheRuntime.KEY_AI_HEALTH_DATA,
             MorpheRuntime.KEY_NETWORK_LOGS,
             MorpheRuntime.KEY_PRECISE_LOCATION,
+            MorpheRuntime.KEY_OPEN_STREET_MAP,
     };
 
     private static final String[] LABELS = {
@@ -55,6 +56,7 @@ public final class MorpheSettings {
             "Bloquer les données santé de l’assistant AI",
             "Bloquer les journaux réseau HTTP",
             "Bloquer la localisation précise",
+            "Utiliser OpenStreetMap",
     };
 
     private static final String[] SUMMARIES = {
@@ -70,6 +72,7 @@ public final class MorpheSettings {
             "Empêcher l’envoi Healix à Samsung Health AI (assistant AI limité)",
             "Ne pas journaliser les en-têtes et corps des requêtes",
             "Empêcher les requêtes météo identifiées avec coordonnées GPS",
+            "Remplacer les tuiles Google par Leaflet et OpenStreetMap (réseau requis)",
     };
 
     private MorpheSettings() {

@@ -2,7 +2,7 @@
 
 # Samsung Health Morphe Patches
 
-**Dex-only Morphe patches for Samsung Health on Knox-tripped Samsung phones. Runtime switches for promotions and identified telemetry, without a custom keystore; optional root mount for stock package identity.**
+**Dex-only Morphe patches for Samsung Health on Knox-tripped Samsung phones. Runtime switches for promotions, identified telemetry and OpenStreetMap maps, without a custom keystore; optional root mount for stock package identity.**
 
 [![Morphe](https://img.shields.io/badge/Morphe-Patches-8B5CF6?style=for-the-badge&logo=github)](https://morphe.software)
 
@@ -37,9 +37,9 @@ https://github.com/Soupolait/morphe-patches-samsung
 ## Patches
 
 <!-- PATCHES_START EXPANDED -->
-> **[v1.2.0](https://github.com/Soupolait/morphe-patches-samsung/releases/tag/v1.2.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;7 patches total
+> **[v1.2.0](https://github.com/Soupolait/morphe-patches-samsung/releases/tag/v1.2.0)**&nbsp;&nbsp;•&nbsp;&nbsp;`main`&nbsp;&nbsp;•&nbsp;&nbsp;8 patches total
 <details open>
-<summary>📦 Samsung Health&nbsp;&nbsp;•&nbsp;&nbsp;7 patches</summary>
+<summary>📦 Samsung Health&nbsp;&nbsp;•&nbsp;&nbsp;8 patches</summary>
 <br>
 
 **🎯 Supported versions:**
@@ -57,6 +57,7 @@ https://github.com/Soupolait/morphe-patches-samsung
 | [Health data sharing on non-Samsung phones](#health-data-sharing-on-non-samsung-phones) | Lets Health data sharing open on non-Samsung phones: the sharing screens' device-maker checks read as Samsung while every other maker check is untouched, and Samsung's country check stays. No-op on Samsung phones and on builds where the sharing checks are absent or shaped differently. |  |
 | [Hide home promotion panel](#hide-home-promotion-panel) | Runtime-blocks the identified Home/Discover+ promotions, Promotions menu, Calm Premium and coupon surfaces on Health 7.1.4.003, including view reinflation and network responses. Missing or drifted anchors no-op on other builds. |  |
 | [Morphe runtime settings](#morphe-runtime-settings) | Adds a Patchs Morphe row to Samsung Health settings with persistent runtime toggles. |  |
+| [OpenStreetMap maps](#openstreetmap-maps) | Replaces identified embedded Google base maps with a runtime-switchable Leaflet/OpenStreetMap view on Health 7.1.4.003. Retains Samsung polylines, markers and circles, restores the stock map on failure or when disabled, and requires network access to unpkg and OpenStreetMap tiles. |  |
 | [Return to Health after browser sign-in](#return-to-health-after-browser-sign-in) | After you sign in through the browser tab, Health stays behind the tab until you close it. Brings Health back to the front as soon as the browser hands the result back, dismissing the tab. No-ops on builds where the sign-in hand-off is shaped differently. |  |
 
 </details>
@@ -87,6 +88,7 @@ The row is inserted at the top of the **General** section using Samsung's own se
 | **Bloquer les données santé de l’assistant AI** | Blocks the three identified AI/Healix session calls carrying health data; the AI assistant may be unavailable |
 | **Bloquer les journaux réseau HTTP** | Bypasses the identified HTTP body/header logging interceptor on every request |
 | **Bloquer la localisation précise** | Blocks the three identified weather requests containing precise coordinates |
+| **Utiliser OpenStreetMap** | Replaces identified Google base tiles with Leaflet/OpenStreetMap, retains captured GPS overlays and restores the stock map on failure or when disabled; network required |
 
 **Tout activer** and **Tout désactiver** are also provided. Preferences are private to Health and persist across restarts. Knox/account changes can require an app restart because Android or Samsung SDK state may already be cached. A runtime switch controls bytecode already installed by Morphe; it does not add a patch that was excluded at patch time.
 
@@ -106,6 +108,12 @@ This is **not a guarantee of zero advertising everywhere**. Future server-driven
 ### Privacy coverage and limits
 
 The privacy switches target only the identified senders in this APK. They do **not** block every AI, location, or personalization path; all Firebase SDK traffic; other Samsung apps; or system-wide telemetry. They are bytecode guards, not a firewall. See [PRIVACY.md](PRIVACY.md) for the French data-flow audit, the 47 proven AI/Healix categories, implemented hooks, effectiveness checks and residual paths, and [FEASIBILITY.md](FEASIBILITY.md) for the original feasibility study.
+
+### OpenStreetMap coverage and limits
+
+**Utiliser OpenStreetMap** wraps identified embedded Google map views with a Leaflet 1.9.4 WebView and captures Samsung polylines, markers and circles. It is the eighth patch and the thirteenth runtime switch (`open_street_map`, default on). The stock view remains attached for lifecycle compatibility; disabling the switch or a Leaflet/WebView failure restores the previous Google map type.
+
+This requires network access to **unpkg.com** for Leaflet and **tile.openstreetmap.org** for tiles. Tile requests expose the IP address, zoom and displayed area to the tile service. The Google SDK is not removed, so this is not a guarantee that all Google traffic stops. Custom gestures, live location, camera synchronization, some marker actions and multi-map association remain limited. See [OSM.md](OSM.md) for the architecture, data flows, verification evidence and complete limitations. No device or network test has been performed.
 
 ## Quick start
 
@@ -185,19 +193,20 @@ Check that the corresponding runtime switch is enabled and restart the screen. T
 
 The current development revision passed sequentially:
 
-- **47 unit tests** with `python3 -m unittest discover -s scripts/tests`;
-- `:patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**;
+- **51 unit tests** with `python3 -m unittest discover -s scripts/tests`;
+- `:patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, with **8 patches** in `patches-list.json`;
 - stock-APK preflight on 7.1.4.003 — **PASS**, all hard checks OK, including **20 required account/sync anchors** and the General section anchor;
-- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, **73 classes changed**, completed in **58.1 s with exit code 0**;
-- `dexdump/d8` verification of 11 DEX files, cross-DEX hierarchy checks, signed APK verification, and direct `apksigner verify` (v2 Morphe signature);
+- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 8 patches applied, **90 classes changed**, completed in **73.4 s with exit code 0**;
+- `dexdump/d8` verification of 11 DEX files, cross-DEX hierarchy checks, signed APK verification, and direct `apksigner verify` (v2 Morphe signature, one signer);
 - `scripts/verify_patched.py` — **PASS**, including 20 preserved account/sync anchors, **28 interface resolver calls**, one settings row at the top of General through its local section list, the native Samsung row layout, edge-to-edge window flags and system-bar insets, five menu visibility gateways, Insight 6/6, Firebase 6, AI/Healix 3/3, HTTP logging 1 and precise location 3/3;
-- direct DEX readback — `createItem` is between the General header and `Unités de mesure`, uses the same local list register, and has no direct insertion into the global settings list;
+- OpenStreetMap verification — **PASS** for fragment=3, GoogleMap=7, direct MapView=1, **14 onMapReady callbacks**, runtime strings and attach-state cleanup; the stock APK is rejected by the OSM negative control;
+- direct DEX readback — `createItem` is between the General header and `Unités de mesure`, uses the same local list register, and has no direct insertion into the global settings list; OSM fragment owner capture and snapshot branch targets were also read back;
 - regression checks — the previous settings APK is rejected for its global row injection and floating dialog, and the stock APK is separately rejected by every new Insight/Firebase/AI/HTTP/location privacy guard;
 - targeted stock-versus-patched disassembly diffs — **empty** for `SamsungAccountOdcConnection` and its inner classes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter`, and `SeMobileServiceBindManager$ServiceHandler`.
 
-The verified local bundle was `patches-1.1.1.mpp`; this branch artifact is **not** the already published `v1.1.1` release despite sharing its local version number. Select the bundle built from the intended revision rather than relying on its local version number.
+The verified local bundle was `patches-1.2.0.mpp`; this branch artifact is **not** a published release. Select the bundle built from the intended revision rather than relying on its local version number.
 
-These are **desktop/static checks only**. Device screenshots exposed the earlier row duplication and window-layout bugs, but they do not validate this corrected APK. Swipe down/up reconstruction, the native General row style, edge-to-edge layout behind the system bars, all twelve switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, Watch synchronization, and actual network blocking by the new privacy switches still need device testing. No runtime network capture has been performed; see [PRIVACY.md](PRIVACY.md) for the exact evidence and residual coverage.
+These are **desktop/static checks only**. Device screenshots exposed the earlier row duplication and window-layout bugs, but they do not validate this corrected APK. Swipe down/up reconstruction, the native General row style, edge-to-edge layout behind the system bars, all thirteen switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, Watch synchronization, actual network blocking by the new privacy switches, and OSM tile loading/route rendering/hot switching still need device testing. No runtime network capture has been performed; see [PRIVACY.md](PRIVACY.md) and [OSM.md](OSM.md) for the exact evidence and residual coverage.
 
 ## Building
 

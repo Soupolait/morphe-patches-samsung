@@ -31,6 +31,7 @@ internal enum class RuntimeKey(val methodName: String) {
     AI_HEALTH_DATA("isAiHealthDataBlockingEnabled"),
     NETWORK_LOGS("isNetworkLogBlockingEnabled"),
     PRECISE_LOCATION("isPreciseLocationBlockingEnabled"),
+    OPEN_STREET_MAP("isOpenStreetMapEnabled"),
 }
 
 internal enum class StubReturn { ZERO, NULL, VOID }
