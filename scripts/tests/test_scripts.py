@@ -138,6 +138,7 @@ class RuntimeSourceChecks(unittest.TestCase):
             "DiagnosticsPatch.kt",
             "HealthSharingPatch.kt",
             "SignInReturnPatch.kt",
+            "OpenStreetMapPatch.kt",
         ):
             with self.subTest(name=name):
                 self.assertIn("dependsOn(morpheRuntimeSettingsPatch)", (self.SHEALTH / name).read_text(encoding="utf-8"))
@@ -1002,6 +1003,148 @@ class SignInReturnChecks(unittest.TestCase):
         missing = heuristic(preflight.run_heuristics({}, []), "signin_return_handoff")
         self.assertEqual((missing["status"], missing["hits"]), ("INFO", 0))
         self.assertTrue(missing["classes"][0].startswith("drift: "))
+
+
+def osm_call(name, descriptor, regs):
+    return ("invoke-static", f"{regs}, {verify.OSM_RUNTIME_CLASS}->{name}{descriptor}")
+
+
+def osm_fake_index():
+    runtime_names = {
+        "beginMapView", "wrapMapView", "wrapDirectMapView", "bindGoogleMap", "resolveMapType",
+        "addPolyline", "addMarker", "addCircle", "clearMap", "shouldSkipSnapshot", "destroyMapView",
+        "registerDirectLifecycle", "setGoogleMapType",
+    }
+    runtime = [method(name, "()V") for name in sorted(runtime_names)]
+    strings = [
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+        "© OpenStreetMap contributors",
+        "shealthClear",
+    ]
+    runtime.append(method("strings", "()V", 0, *[("const-string", f'v0, "{value}"') for value in strings]))
+    fragment_create = method(
+        "onCreateView",
+        "(Landroid/view/LayoutInflater; Landroid/view/ViewGroup; Landroid/os/Bundle;)Landroid/view/View;",
+        0,
+        osm_call("beginMapView", "(Ljava/lang/Object;)V", "v0"),
+        osm_call("wrapMapView", "(Landroid/view/View;)Landroid/view/View;", "v0"),
+        ("move-result-object", "v0"),
+        ("return-object", "v0"),
+    )
+    fragment_destroy = method(
+        "onDestroyView", "()V", 0, osm_call("destroyMapView", "(Ljava/lang/Object;)V", "v1")
+    )
+    google = []
+    for name, descriptor in (
+        ("addPolyline", "(Lcom/google/android/gms/maps/model/PolylineOptions;)Lcom/google/android/gms/maps/model/Polyline;"),
+        ("addMarker", "(Lcom/google/android/gms/maps/model/MarkerOptions;)Lcom/google/android/gms/maps/model/Marker;"),
+        ("addCircle", "(Lcom/google/android/gms/maps/model/CircleOptions;)Lcom/google/android/gms/maps/model/Circle;"),
+    ):
+        google.append(method(name, descriptor, 0, osm_call(name, "(Ljava/lang/Object; Ljava/lang/Object;)V", "v1, v2")))
+    google.append(method("clear", "()V", 0, osm_call("clearMap", "(Ljava/lang/Object;)V", "v1")))
+    google.append(method(
+        "setMapType", "(I)V", 0,
+        osm_call("resolveMapType", "(Ljava/lang/Object; I)I", "v0, v1"),
+        ("move-result", "v1"),
+        ("return-void", ""),
+    ))
+    for descriptor in (f"({verify.SNAPSHOT_CALLBACK})V", f"({verify.SNAPSHOT_CALLBACK} Landroid/graphics/Bitmap;)V"):
+        google.append(method(
+            "snapshot", descriptor, 0,
+            osm_call("shouldSkipSnapshot", "(Ljava/lang/Object; Ljava/lang/Object;)Z", "v1, v2"),
+            ("move-result", "v0"),
+            ("if-eqz", "v0, +0000h"),
+            ("return-void", ""),
+            ("nop", ""),
+        ))
+    direct = method(
+        "onCreate", "(Landroid/os/Bundle;)V", 0,
+        osm_call("wrapDirectMapView", "(Ljava/lang/Object;)Landroid/view/View;", "v2"),
+        ("move-result-object", "v0"),
+        ("return-void", ""),
+    )
+    callback = method(
+        "onMapReady", f"({verify.GOOGLE_MAP})V", 0,
+        osm_call("bindGoogleMap", "(Ljava/lang/Object; Ljava/lang/Object;)V", "v0, v1"),
+    )
+    attach = verify.OSM_RUNTIME_CLASS[:-1] + "$1;"
+    return index_of(
+        (verify.OSM_RUNTIME_CLASS, runtime),
+        (verify.SUPPORT_MAP_FRAGMENT, [fragment_create, fragment_destroy]),
+        (verify.GOOGLE_MAP, google),
+        (verify.MAP_VIEW, [direct]),
+        ("Lx/Callback;", [callback]),
+        (attach, [method("onViewAttachedToWindow", "()V"), method("onViewDetachedFromWindow", "()V")]),
+    )
+
+
+def osm_verdict(index):
+    verify.prepare_index(index)
+    try:
+        return verify.open_street_map_installed(index)
+    finally:
+        verify._STRING_CACHE.clear()
+        verify._CALL_COUNTS.clear()
+
+
+class OpenStreetMapChecks(unittest.TestCase):
+    def test_source_contains_network_attribution_fallback_and_switch(self):
+        root = SCRIPTS.parent
+        runtime = (root / "extensions/shealth/src/main/java/app/bigyank/extension/shealth/OsmMapRuntime.java").read_text(encoding="utf-8")
+        for needle in (
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+            "© OpenStreetMap contributors",
+            "shealthClear",
+            "setGoogleMapType(session, 0)",
+            "restoreStockMapType(session)",
+            "WebSettings.MIXED_CONTENT_NEVER_ALLOW",
+            "onViewDetachedFromWindow",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, runtime)
+        self.assertNotIn("setMixedContentMode(0)", runtime)
+        preferences = (root / "extensions/shealth/src/main/java/app/bigyank/extension/shealth/MorpheRuntime.java").read_text(encoding="utf-8")
+        self.assertIn('KEY_OPEN_STREET_MAP = "open_street_map"', preferences)
+        self.assertIn("OsmMapRuntime.applyMode()", preferences)
+        settings = (root / "extensions/shealth/src/main/java/app/bigyank/extension/shealth/MorpheSettings.java").read_text(encoding="utf-8")
+        self.assertIn("Utiliser OpenStreetMap", settings)
+        patch = (root / "patches/src/main/kotlin/app/bigyank/patches/shealth/OpenStreetMapPatch.kt").read_text(encoding="utf-8")
+        self.assertIn("default = true", patch)
+        self.assertIn("dependsOn(morpheRuntimeSettingsPatch)", patch)
+        self.assertIn("beginMapView", patch)
+        self.assertIn("wrapMapView(Landroid/view/View;)", patch)
+
+    def test_verifier_accepts_complete_hooks(self):
+        ok, detail = osm_verdict(osm_fake_index())
+        self.assertTrue(ok, detail)
+        self.assertIn("callbacks=1", detail)
+
+    def test_verifier_rejects_stock_and_missing_hooks(self):
+        self.assertFalse(osm_verdict(index_of())[0])
+        broken = osm_fake_index()
+        broken[verify.GOOGLE_MAP] = [m for m in broken[verify.GOOGLE_MAP] if m.name != "clear"]
+        ok, detail = osm_verdict(broken)
+        self.assertFalse(ok)
+        self.assertIn("clear", detail)
+
+    def test_verifier_rejects_aliased_snapshot_registers(self):
+        broken = osm_fake_index()
+        broken[verify.GOOGLE_MAP] = [
+            method(
+                m.name, m.descriptor, 0,
+                osm_call("shouldSkipSnapshot", "(Ljava/lang/Object; Ljava/lang/Object;)Z", "v1, v1"),
+                ("move-result", "v0"),
+                ("if-eqz", "v0, +0000h"),
+                ("return-void", ""),
+                ("nop", ""),
+            ) if m.name == "snapshot" else m
+            for m in broken[verify.GOOGLE_MAP]
+        ]
+        ok, detail = osm_verdict(broken)
+        self.assertFalse(ok)
+        self.assertIn("snapshot", detail)
 
 
 if __name__ == "__main__":

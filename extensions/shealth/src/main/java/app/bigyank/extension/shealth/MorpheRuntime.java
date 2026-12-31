@@ -26,6 +26,7 @@ public final class MorpheRuntime {
     public static final String KEY_AI_HEALTH_DATA = "block_ai_health_data";
     public static final String KEY_NETWORK_LOGS = "block_network_logs";
     public static final String KEY_PRECISE_LOCATION = "block_precise_location";
+    public static final String KEY_OPEN_STREET_MAP = "open_street_map";
 
     private static final String PREFERENCES_NAME = "app.bigyank.morphe.preferences";
     private static final String ACCOUNT_PACKAGE = "com.osp.app.signin";
@@ -75,6 +76,9 @@ public final class MorpheRuntime {
                     applyPromotionVisibility();
                     applyPromotionMenuVisibility();
                 }
+                if (KEY_OPEN_STREET_MAP.equals(key)) {
+                    OsmMapRuntime.applyMode();
+                }
             });
         }
         return preferences;
@@ -93,6 +97,9 @@ public final class MorpheRuntime {
         if (KEY_PROMOTIONS.equals(key)) {
             applyPromotionVisibility();
             applyPromotionMenuVisibility();
+        }
+        if (KEY_OPEN_STREET_MAP.equals(key)) {
+            OsmMapRuntime.applyMode();
         }
     }
 
@@ -142,6 +149,10 @@ public final class MorpheRuntime {
 
     public static boolean isPreciseLocationBlockingEnabled() {
         return isEnabled(KEY_PRECISE_LOCATION);
+    }
+
+    public static boolean isOpenStreetMapEnabled() {
+        return isEnabled(KEY_OPEN_STREET_MAP);
     }
 
     public static String resolveAccountString(String value) {
