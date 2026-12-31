@@ -81,9 +81,12 @@ The row is inserted at the top of the **General** section using Samsung's own se
 | **Bloquer les diagnostics Samsung** | Conditional Atlas and DiagMon blocks |
 | **Partage de données hors Samsung** | Conditional maker-check override only inside sharing screens |
 | **Retour après la connexion Web** | Conditional sign-in re-front block |
-| **Bloquer Health/UEP analytics** | Blocks the identified UEP post/queue/URL and sync telemetry worker |
-| **Bloquer Firebase analytics** | Blocks the three identified Firebase Messaging analytics paths |
+| **Bloquer Health/UEP et Insight analytics** | Blocks the identified UEP post/queue/URL, sync telemetry worker, Insight URLs and Insight log writers |
+| **Bloquer Firebase analytics** | Blocks the three Firebase Messaging analytics paths and three automatic data-collection reads |
 | **Bloquer OpenTelemetry/BWell** | Returns BWell's existing no-op OpenTelemetry singleton |
+| **Bloquer les données santé de l’assistant AI** | Blocks the three identified AI/Healix session calls carrying health data; the AI assistant may be unavailable |
+| **Bloquer les journaux réseau HTTP** | Bypasses the identified HTTP body/header logging interceptor on every request |
+| **Bloquer la localisation précise** | Blocks the three identified weather requests containing precise coordinates |
 
 **Tout activer** and **Tout désactiver** are also provided. Preferences are private to Health and persist across restarts. Knox/account changes can require an app restart because Android or Samsung SDK state may already be cached. A runtime switch controls bytecode already installed by Morphe; it does not add a patch that was excluded at patch time.
 
@@ -102,7 +105,7 @@ This is **not a guarantee of zero advertising everywhere**. Future server-driven
 
 ### Privacy coverage and limits
 
-The privacy switches target only the identified senders in this APK. They do **not** block every AI, location, or personalization path; all Firebase SDK traffic; other Samsung apps; or system-wide telemetry. They are bytecode guards, not a firewall. See [FEASIBILITY.md](FEASIBILITY.md) for the complete French feasibility study and hook inventory.
+The privacy switches target only the identified senders in this APK. They do **not** block every AI, location, or personalization path; all Firebase SDK traffic; other Samsung apps; or system-wide telemetry. They are bytecode guards, not a firewall. See [PRIVACY.md](PRIVACY.md) for the French data-flow audit, the 47 proven AI/Healix categories, implemented hooks, effectiveness checks and residual paths, and [FEASIBILITY.md](FEASIBILITY.md) for the original feasibility study.
 
 ## Quick start
 
@@ -182,19 +185,19 @@ Check that the corresponding runtime switch is enabled and restart the screen. T
 
 The current development revision passed sequentially:
 
-- **42 unit tests** with `python3 -m unittest discover -s scripts/tests`;
+- **47 unit tests** with `python3 -m unittest discover -s scripts/tests`;
 - `:patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**;
 - stock-APK preflight on 7.1.4.003 — **PASS**, all hard checks OK, including **20 required account/sync anchors** and the General section anchor;
-- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, **65 classes changed**, completed in **59.3 s with exit code 0**;
+- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, **73 classes changed**, completed in **58.1 s with exit code 0**;
 - `dexdump/d8` verification of 11 DEX files, cross-DEX hierarchy checks, signed APK verification, and direct `apksigner verify` (v2 Morphe signature);
-- `scripts/verify_patched.py` — **PASS**, including 20 preserved account/sync anchors, **28 interface resolver calls**, one settings row at the top of General through its local section list, the native Samsung row layout, edge-to-edge window flags and system-bar insets, five menu visibility gateways, and all previous runtime guards;
+- `scripts/verify_patched.py` — **PASS**, including 20 preserved account/sync anchors, **28 interface resolver calls**, one settings row at the top of General through its local section list, the native Samsung row layout, edge-to-edge window flags and system-bar insets, five menu visibility gateways, Insight 6/6, Firebase 6, AI/Healix 3/3, HTTP logging 1 and precise location 3/3;
 - direct DEX readback — `createItem` is between the General header and `Unités de mesure`, uses the same local list register, and has no direct insertion into the global settings list;
-- regression check — the previous settings APK is rejected for its global row injection and floating dialog;
+- regression checks — the previous settings APK is rejected for its global row injection and floating dialog, and the stock APK is separately rejected by every new Insight/Firebase/AI/HTTP/location privacy guard;
 - targeted stock-versus-patched disassembly diffs — **empty** for `SamsungAccountOdcConnection` and its inner classes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter`, and `SeMobileServiceBindManager$ServiceHandler`.
 
-The verified local bundle was `patches-1.1.0.mpp`; this branch artifact is **not** the already published `v1.1.0` release. Select the bundle built from the intended revision rather than relying on its local version number.
+The verified local bundle was `patches-1.1.1.mpp`; this branch artifact is **not** the already published `v1.1.1` release despite sharing its local version number. Select the bundle built from the intended revision rather than relying on its local version number.
 
-These are **desktop/static checks only**. Device screenshots exposed the earlier row duplication and window-layout bugs, but they do not validate this corrected APK. Swipe down/up reconstruction, the native General row style, edge-to-edge layout behind the system bars, all nine switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, and Watch synchronization still need device testing.
+These are **desktop/static checks only**. Device screenshots exposed the earlier row duplication and window-layout bugs, but they do not validate this corrected APK. Swipe down/up reconstruction, the native General row style, edge-to-edge layout behind the system bars, all twelve switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, Watch synchronization, and actual network blocking by the new privacy switches still need device testing. No runtime network capture has been performed; see [PRIVACY.md](PRIVACY.md) for the exact evidence and residual coverage.
 
 ## Building
 

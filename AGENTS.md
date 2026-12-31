@@ -14,16 +14,16 @@ Read [FEASIBILITY.md](FEASIBILITY.md) for the root-cause study, exact coverage a
 
 The current development revision has passed, sequentially:
 
-1. `python3 -m unittest discover -s scripts/tests` — 42 tests.
-2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, local bundle `patches-1.1.0.mpp`.
+1. `python3 -m unittest discover -s scripts/tests` — 47 tests.
+2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, local bundle `patches-1.1.1.mpp`.
 3. Stock APK preflight on 7.1.4.003 — all hard checks passed, including 20 required account/sync anchors and the General section anchor.
-4. Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, 65 classes changed, signed APK, exit code 0 in 59.3 s.
+4. Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, 73 classes changed, signed APK, exit code 0 in 58.1 s.
 5. Morphe/SDK verification — 11 DEX files passed `dexdump/d8`, cross-DEX hierarchy checks and final APK verification; direct `apksigner verify` also passed (v2 Morphe signature).
-6. `scripts/verify_patched.py` on that APK — all identified runtime guards passed, including 20 preserved account/sync anchors, 28 interface resolver calls, one native settings row at the top of General through its local list, edge-to-edge window flags and system-bar insets, and five menu gateways.
+6. `scripts/verify_patched.py` on that APK — all identified runtime guards passed, including 20 preserved account/sync anchors, 28 interface resolver calls, one native settings row at the top of General through its local list, edge-to-edge window flags and system-bar insets, five menu gateways, Insight 6/6, Firebase 6, AI/Healix 3/3, HTTP logging 1 and precise location 3/3. The stock APK is rejected by each new privacy guard.
 7. Direct DEX readback placed `createItem` between the General header and `Unités de mesure`, using local list `v1` and activity `v7`, with no direct global-list insertion. The previous settings APK was rejected by the new regression checks.
 8. Targeted stock-versus-patched disassembly diffs were empty for `SamsungAccountOdcConnection` and its inner classes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter`, and `SeMobileServiceBindManager$ServiceHandler`.
 
-The local `patches-1.1.0.mpp` is a branch artifact and is **not** the published `v1.1.0` release; do not identify artifacts by that local version number alone. An earlier 3 Go-heap run was killed with 137 during final APK verification; do not use that artifact or report it as the final result. This is **desktop/static verification only**. Device screenshots exposed the earlier settings bugs but do not validate this APK; do not claim swipe reconstruction, native row styling, edge-to-edge layout, switches, login, cloud sync, runtime switching or Watch sync is device-verified.
+The local `patches-1.1.1.mpp` is a branch artifact and is **not** the published `v1.1.1` release despite sharing its version number; do not identify artifacts by that local version number alone. An earlier 3 Go-heap run was killed with 137 during final APK verification; do not use that artifact or report it as the final result. This is **desktop/static verification only**. Device screenshots exposed the earlier settings bugs but do not validate this APK; do not claim swipe reconstruction, native row styling, edge-to-edge layout, switches, login, cloud sync, runtime switching, Watch sync or actual network blocking is device-verified. See `PRIVACY.md` for the data-flow evidence and residual paths.
 
 ## Repository layout
 
@@ -67,9 +67,9 @@ scripts/
 
 ## Runtime architecture
 
-`RuntimeSettingsPatch.kt` packages `extensions/shealth.mpe` and injects `MorpheSettings.createItem(Activity)` immediately after the `common_tracker_general` header in `HomeSettingsMainActivity.A1()`, before `Unités de mesure`. It adds only the `bnx` proxy to the section's local `ArrayList`; Samsung's `pyg.A` creates the `jnx` and applies native rounded-card styling. There is no direct insertion into `HomeSettingsMainActivity.b`, no `onCreate` hook and no floating button. The proxy inflates and caches Samsung's `home_settings_main_item_layout`, hiding its subtitle and switch views. The row opens an edge-to-edge `Dialog` with opaque system bars, modern/legacy window insets, a back arrow, large title, `ScrollView`, rounded cards, nine native switches and bulk actions. No Samsung resource decoding, new activity, manifest entry or added layout is used.
+`RuntimeSettingsPatch.kt` packages `extensions/shealth.mpe` and injects `MorpheSettings.createItem(Activity)` immediately after the `common_tracker_general` header in `HomeSettingsMainActivity.A1()`, before `Unités de mesure`. It adds only the `bnx` proxy to the section's local `ArrayList`; Samsung's `pyg.A` creates the `jnx` and applies native rounded-card styling. There is no direct insertion into `HomeSettingsMainActivity.b`, no `onCreate` hook and no floating button. The proxy inflates and caches Samsung's `home_settings_main_item_layout`, hiding its subtitle and switch views. The row opens an edge-to-edge `Dialog` with opaque system bars, modern/legacy window insets, a back arrow, large title, `ScrollView`, rounded cards, twelve native switches and bulk actions. No Samsung resource decoding, new activity, manifest entry or added layout is used.
 
-`MorpheRuntime.java` stores private persistent preferences in `app.bigyank.morphe.preferences`. Defaults are `true`. It provides nine getters used by injected bytecode:
+`MorpheRuntime.java` stores private persistent preferences in `app.bigyank.morphe.preferences`. Defaults are `true`. It provides twelve getters used by injected bytecode:
 
 - `isKnoxBypassEnabled`
 - `isAccountBypassEnabled`
@@ -80,6 +80,9 @@ scripts/
 - `isHealthAnalyticsBlockingEnabled`
 - `isFirebaseAnalyticsBlockingEnabled`
 - `isOpenTelemetryBlockingEnabled`
+- `isAiHealthDataBlockingEnabled`
+- `isNetworkLogBlockingEnabled`
+- `isPreciseLocationBlockingEnabled`
 
 Knox/account changes can require restart. Promotion views are deduplicated with weak references; their original visibility is saved on first hide and restored when blocking is disabled. Dashboard `MenuItem` calls are routed through `setMenuItemVisibility`, which records Samsung's requested visibility and applies the same promotion switch to the Promotions entry without changing other menu items.
 
@@ -135,11 +138,14 @@ Root mount remains recommended because real Samsung services can enforce the sto
 ## Telemetry scope
 
 - **Diagnostics:** Atlas URL builder + DLS sender and eligible DiagMon writers.
-- **Health/UEP:** UEP post, queue, base URL and `SyncTelemetryWorker.checkConsent`.
-- **Firebase:** `logToScion`, `logToFirelog`, `deliveryMetricsExportToBigQueryEnabled`.
+- **Health/UEP/Insight:** UEP post, queue, base URL and `SyncTelemetryWorker.checkConsent`; three Insight base URLs and three Insight log writers.
+- **Firebase:** `logToScion`, `logToFirelog`, `deliveryMetricsExportToBigQueryEnabled`, plus three `DataCollectionConfigStorage` reads.
 - **OpenTelemetry:** BWell factory's existing no-op singleton.
+- **AI/Healix:** conditional `IOException` immediately before each of the three `Lcvw` Retrofit session calls, inside the existing error handlers. Do not return null or a fabricated session object.
+- **HTTP logs:** conditional direct `Ltxu;->b(Lzfv;)Lunv;` proceed path at `Lg8h.intercept` entry, preserving network behavior while bypassing logging.
+- **Precise location:** three identified weather `fetchCurrentCondition(D, D, callback)` methods.
 
-Do not claim these options block all AI/location/personalization paths, all Firebase traffic, other Samsung apps or system-wide telemetry.
+Do not claim these options block all AI/location/personalization paths, all Firebase traffic, other Samsung apps or system-wide telemetry. `PRIVACY.md` records the proven payloads, unconfirmed endpoints and lack of device/network capture.
 
 ## Build and verification
 
@@ -170,4 +176,4 @@ Run heavy APK/Gradle processes sequentially. Stop Gradle/Kotlin daemons before M
 - Work only in the session's fork and task branch. Stage explicit source paths, never caches or build outputs.
 - Review `git status`, the complete diff and `git diff --check` before committing.
 - Push only to `origin` in `Soupolait/morphe-patches-samsung`; open a draft PR with verification and limitations.
-- A device test must separately cover launch, repeated swipe down/up without a duplicate row, native General row styling, the edge-to-edge submenu/back button/system-bar clearance/all nine switches/bulk actions, Knox/account toggles, real Samsung Account login, cloud backup/sync with exact stock 7.1.4.003 under root mount, home refresh/reinflation, each privacy switch, sharing, browser return and the specific wearable model. Report model, Android version, Knox state, install mode, enabled switches and Health version. If « Service unavailable » persists, collect logcat around `SHEALTH#HomeSyncNowHelper`, `SyncStatusListener`, `Health.Server.Data`, `Server.Account.TokenManager` and `SamsungAccountOdcConnection`.
+- A device test must separately cover launch, repeated swipe down/up without a duplicate row, native General row styling, the edge-to-edge submenu/back button/system-bar clearance/all twelve switches/bulk actions, Knox/account toggles, real Samsung Account login, cloud backup/sync with exact stock 7.1.4.003 under root mount, home refresh/reinflation, each privacy switch, sharing, browser return and the specific wearable model. Report model, Android version, Knox state, install mode, enabled switches and Health version. If « Service unavailable » persists, collect logcat around `SHEALTH#HomeSyncNowHelper`, `SyncStatusListener`, `Health.Server.Data`, `Server.Account.TokenManager` and `SamsungAccountOdcConnection`.

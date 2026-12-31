@@ -711,6 +711,80 @@ class PrivacyTelemetryChecks(unittest.TestCase):
         self.assertTrue(ok, detail)
         self.assertFalse(verify.health_analytics_blocked(self.health_index(False))[0])
 
+    def test_insight_analytics_guards(self):
+        key = "isHealthAnalyticsBlockingEnabled"
+        url = method(
+            "a",
+            "()Ljava/lang/String;",
+            0,
+            *runtime_guard(key, ("const-string", "v1, \"https://insight.samsunghealth.com.invalid/v3/\""),
+                           ("return-object", "v1")),
+            ("const-string", "v0, \"https://insight.samsunghealth.com/v3/\""),
+        )
+        writer = method("b", "(Lioj;)V", 0, *runtime_guard(key, ("return-void", "")))
+        index = index_of((verify.INSIGHT_URL_PROVIDER, [url]), (verify.INSIGHT_LOG_MANAGER, [writer]))
+        self.assertTrue(verify.insight_analytics_blocked(index)[0])
+        live_url = method("a", "()Ljava/lang/String;", 0,
+                          ("const-string", "v0, \"https://insight.samsunghealth.com/v3/\""))
+        live_writer = method("b", "(Lioj;)V", 0, ("return-void", ""))
+        live = index_of((verify.INSIGHT_URL_PROVIDER, [live_url]), (verify.INSIGHT_LOG_MANAGER, [live_writer]))
+        self.assertFalse(verify.insight_analytics_blocked(live)[0])
+
+    def test_ai_health_data_guards_every_session_call(self):
+        key = "isAiHealthDataBlockingEnabled"
+        guarded = method(
+            "M",
+            "(Ljkx;Ldq5;)Ljava/lang/Object;",
+            0,
+            ("const-string", "v0, \"app/chat/sessions\""),
+            *runtime_guard(
+                key,
+                ("new-instance", "v0, Ljava/io/IOException;"),
+                ("invoke-direct", "v0, Ljava/io/IOException;-><init>(Ljava/lang/String;)V"),
+                ("throw", "v0"),
+            ),
+            ("invoke-interface", "v0, Lvjx;->b(Ljava/lang/String;Lx;Lx;)Ljava/lang/Object;"),
+        )
+        index = index_of((verify.AI_SESSION_REPOSITORY, [guarded]))
+        self.assertTrue(verify.ai_health_data_blocked(index)[0])
+        live = method(
+            "M",
+            "(Ljkx;Ldq5;)Ljava/lang/Object;",
+            0,
+            ("const-string", "v0, \"app/chat/sessions\""),
+            ("invoke-interface", "v0, Lvjx;->b(Ljava/lang/String;Lx;Lx;)Ljava/lang/Object;"),
+        )
+        self.assertFalse(verify.ai_health_data_blocked(index_of((verify.AI_SESSION_REPOSITORY, [live])))[0])
+
+    def test_network_log_guard(self):
+        key = "isNetworkLogBlockingEnabled"
+        guarded = method(
+            "intercept",
+            "(Lw3i;)Lunv;",
+            0,
+            *runtime_guard(
+                key,
+                ("check-cast", "p1, Ltxu;"),
+                ("iget-object", "v0, p1, Ltxu;->e:Lzfv;"),
+                ("invoke-virtual", "p1, v0, Ltxu;->b(Lzfv;)Lunv;"),
+                ("move-result-object", "v0"),
+                ("return-object", "v0"),
+            ),
+        )
+        self.assertTrue(verify.network_logs_blocked(index_of((verify.HTTP_LOGGING_INTERCEPTOR, [guarded])))[0])
+        live = method("intercept", "(Lw3i;)Lunv;", 0,
+                      ("invoke-virtual", "p1, v0, Ltxu;->b(Lzfv;)Lunv;"))
+        self.assertFalse(verify.network_logs_blocked(index_of((verify.HTTP_LOGGING_INTERCEPTOR, [live])))[0])
+
+    def test_precise_location_guard(self):
+        cls = sorted(verify.PRECISE_LOCATION_FETCHERS)[0]
+        key = "isPreciseLocationBlockingEnabled"
+        guarded = method("fetchCurrentCondition", "(DDLwya0;)V", 0,
+                         *runtime_guard(key, ("return-void", "")))
+        self.assertTrue(verify.precise_location_blocked(index_of((cls, [guarded])))[0])
+        live = method("fetchCurrentCondition", "(DDLwya0;)V", 0, ("return-void", ""))
+        self.assertFalse(verify.precise_location_blocked(index_of((cls, [live])))[0])
+
     def test_firebase_guards(self):
         key = "isFirebaseAnalyticsBlockingEnabled"
         methods = [
@@ -723,6 +797,21 @@ class PrivacyTelemetryChecks(unittest.TestCase):
         ]
         self.assertTrue(verify.firebase_analytics_blocked(index_of((verify.FIREBASE_ANALYTICS, methods)))[0])
         self.assertFalse(verify.firebase_analytics_blocked(index_of((verify.FIREBASE_ANALYTICS, methods[:2])))[0])
+
+    def test_firebase_data_collection_guards(self):
+        key = "isFirebaseAnalyticsBlockingEnabled"
+        methods = [
+            method(name, "()Z", 0, *runtime_guard(key, ("const/4", "v0, 0"), ("return", "v0")))
+            for name in ("readAutoDataCollectionEnabled", "readManifestDataCollectionEnabled", "isEnabled")
+        ]
+        index = index_of((verify.FIREBASE_DATA_COLLECTION, methods))
+        ok, detail = verify.firebase_analytics_blocked(index)
+        self.assertTrue(ok, detail)
+        self.assertIn("3 Firebase", detail)
+        live = [method(m.name, m.descriptor, 0, ("const/4", "v0, 0"), ("return", "v0")) for m in methods]
+        self.assertFalse(verify.firebase_analytics_blocked(
+            index_of((verify.FIREBASE_DATA_COLLECTION, live))
+        )[0])
 
     def test_open_telemetry_noop_singleton_guard(self):
         guarded = method(

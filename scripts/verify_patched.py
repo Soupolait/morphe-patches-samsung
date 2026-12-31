@@ -50,7 +50,18 @@ BUILD_MANUFACTURER = "Landroid/os/Build;->MANUFACTURER"
 UEP_TAG = "SHEALTH#UepAnalyticsServer"
 SYNC_TELEMETRY_WORKER = "Lcom/samsung/android/service/health/server/stats/worker/SyncTelemetryWorker;"
 FIREBASE_ANALYTICS = "Lcom/google/firebase/messaging/MessagingAnalytics;"
+FIREBASE_DATA_COLLECTION = "Lcom/google/firebase/internal/DataCollectionConfigStorage;"
 BWELL_TELEMETRY = "Lcom/bwell/core/network/telemetry/a;"
+INSIGHT_URL_PROVIDER = "Lb20;"
+INSIGHT_LOG_MANAGER = "Lepj;"
+AI_SESSION_REPOSITORY = "Lcvw;"
+AI_RETROFIT_API = "Lvjx;"
+HTTP_LOGGING_INTERCEPTOR = "Lg8h;"
+PRECISE_LOCATION_FETCHERS = {
+    "Lcom/samsung/android/app/shealth/weather/fetcher/cp/twc/TwcWeatherCurrentConditionFetcher;",
+    "Lcom/samsung/android/app/shealth/weather/fetcher/cp/weathernews/japan/WeatherNewsJapanCurrentWeatherFetcher;",
+    "Lcom/samsung/android/app/shealth/weather/fetcher/cp/weathernews/korea/WeatherNewsKoreaCurrentWeatherFetcher;",
+}
 ATLAS_API = "Lcom/samsung/context/sdk/samsunganalytics/internal/connection/API;"
 DISCOVER_VIEW = "Lcom/samsung/android/app/shealth/home/promotion/discoverplus/PromotionDiscoverCardView;"
 CALM_VIEW = "Lcom/samsung/android/app/shealth/tracker/mindfulness/main/views/MoodCalmSubscriptionCard;"
@@ -68,6 +79,9 @@ RUNTIME_KEYS = [
     "isHealthAnalyticsBlockingEnabled",
     "isFirebaseAnalyticsBlockingEnabled",
     "isOpenTelemetryBlockingEnabled",
+    "isAiHealthDataBlockingEnabled",
+    "isNetworkLogBlockingEnabled",
+    "isPreciseLocationBlockingEnabled",
 ]
 REFRONT_BLOCK = [
     ("invoke-static", "MorpheRuntime;->isSignInReturnEnabled()Z"),
@@ -734,20 +748,120 @@ def health_analytics_blocked(index: dict) -> tuple[bool, str]:
     return True, f"Health/UEP hooks: {sorted(hooked)}" if hooked else "Health/UEP anchors absent"
 
 
-def firebase_analytics_blocked(index: dict) -> tuple[bool, str]:
-    methods = index.get(FIREBASE_ANALYTICS, [])
+def insight_analytics_blocked(index: dict) -> tuple[bool, str]:
+    hooked, found = 0, 0
+    for method in index.get(INSIGHT_URL_PROVIDER, []):
+        params, ret = parse_descriptor(method.descriptor)
+        if method.name not in {"a", "b", "d"} or ret != "Ljava/lang/String;" or params:
+            continue
+        if not any("insight" in s and "samsunghealth.com" in s for s in method_strings(method)):
+            continue
+        found += 1
+        if runtime_stub_shape(method, "isHealthAnalyticsBlockingEnabled") != "return-string":
+            return False, f"Insight URL is not conditionally blocked: {method.name}"
+        hooked += 1
+    for method in index.get(INSIGHT_LOG_MANAGER, []):
+        if method.name not in {"a", "b", "c"} or not method.descriptor.endswith(")V"):
+            continue
+        found += 1
+        if runtime_stub_shape(method, "isHealthAnalyticsBlockingEnabled") != "return-void":
+            return False, f"Insight log writer is not conditionally blocked: {method.name}"
+        hooked += 1
+    if not found:
+        return True, "Insight anchors absent"
+    return True, f"{hooked}/{found} Insight URL/log paths conditionally blocked"
+
+
+def _runtime_io_guard_before(meth: DexMethod, call_index: int, key: str) -> bool:
+    ins_list = instructions_of(meth)
+    for position in range(call_index - 1, -1, -1):
+        instruction = ins_list[position]
+        output = instruction.get_output() or ""
+        if instruction.get_name() != "invoke-static" or f"{RUNTIME_CLASS}->{key}()Z" not in output:
+            continue
+        guard = ins_list[position + 1:call_index]
+        return (
+            any(i.get_name() == "new-instance" and "Ljava/io/IOException;" in (i.get_output() or "") for i in guard)
+            and any(i.get_name() == "throw" for i in guard)
+        )
+    return False
+
+
+def ai_health_data_blocked(index: dict) -> tuple[bool, str]:
+    methods = index.get(AI_SESSION_REPOSITORY, [])
     if not methods:
-        return True, "Firebase analytics anchor absent"
-    expected = {
-        "logToScion": "return-void",
-        "logToFirelog": "return-void",
-        "deliveryMetricsExportToBigQueryEnabled": "return-zero",
-    }
-    for name, shape in expected.items():
-        method = _method(index, FIREBASE_ANALYTICS, name)
-        if method is None or runtime_stub_shape(method, "isFirebaseAnalyticsBlockingEnabled") != shape:
-            return False, f"Firebase hook missing or invalid: {name}"
-    return True, "3 Firebase analytics hooks conditionally blocked"
+        return True, "AI/Healix anchor absent"
+    calls, hooked = 0, 0
+    for method in methods:
+        if not any("app/chat/sessions" in s for s in method_strings(method)):
+            continue
+        for position, instruction in enumerate(instructions_of(method)):
+            output = instruction.get_output() or ""
+            if instruction.get_name() != "invoke-interface" or f"{AI_RETROFIT_API}->" not in output:
+                continue
+            calls += 1
+            if _runtime_io_guard_before(method, position, "isAiHealthDataBlockingEnabled"):
+                hooked += 1
+            else:
+                return False, f"AI session call is not conditionally blocked: {method.name}"
+    if not calls:
+        return False, "AI session methods found but no Retrofit calls"
+    return True, f"{hooked}/{calls} AI/Healix session calls conditionally blocked"
+
+
+def network_logs_blocked(index: dict) -> tuple[bool, str]:
+    method = _method(index, HTTP_LOGGING_INTERCEPTOR, "intercept")
+    if method is None:
+        return True, "HTTP logging anchor absent"
+    ins_list = instructions_of(method)
+    bypass = any(
+        i.get_name() == "invoke-virtual" and "Ltxu;->b(Lzfv;)Lunv;" in (i.get_output() or "")
+        for i in ins_list
+    )
+    if not has_runtime_call(method, "isNetworkLogBlockingEnabled") or not bypass:
+        return False, "HTTP logging interceptor lacks the conditional proceed/request bypass"
+    return True, "HTTP logging conditionally bypasses body/header logging"
+
+
+def precise_location_blocked(index: dict) -> tuple[bool, str]:
+    found, hooked = 0, 0
+    for cls in sorted(PRECISE_LOCATION_FETCHERS):
+        method = _method(index, cls, "fetchCurrentCondition")
+        if method is None:
+            continue
+        found += 1
+        if runtime_stub_shape(method, "isPreciseLocationBlockingEnabled") != "return-void":
+            return False, f"Precise-location fetcher is not conditionally blocked: {cls}"
+        hooked += 1
+    if not found:
+        return True, "Precise-location anchors absent"
+    return True, f"{hooked}/{found} precise-location fetchers conditionally blocked"
+
+
+def firebase_analytics_blocked(index: dict) -> tuple[bool, str]:
+    hooked = 0
+    methods = index.get(FIREBASE_ANALYTICS, [])
+    if methods:
+        expected = {
+            "logToScion": "return-void",
+            "logToFirelog": "return-void",
+            "deliveryMetricsExportToBigQueryEnabled": "return-zero",
+        }
+        for name, shape in expected.items():
+            method = _method(index, FIREBASE_ANALYTICS, name)
+            if method is None or runtime_stub_shape(method, "isFirebaseAnalyticsBlockingEnabled") != shape:
+                return False, f"Firebase hook missing or invalid: {name}"
+            hooked += 1
+    collection_methods = index.get(FIREBASE_DATA_COLLECTION, [])
+    if collection_methods:
+        for name in ("readAutoDataCollectionEnabled", "readManifestDataCollectionEnabled", "isEnabled"):
+            method = _method(index, FIREBASE_DATA_COLLECTION, name)
+            if method is None or runtime_stub_shape(method, "isFirebaseAnalyticsBlockingEnabled") != "return-zero":
+                return False, f"Firebase data-collection hook missing or invalid: {name}"
+            hooked += 1
+    if not hooked:
+        return True, "Firebase analytics/data-collection anchors absent"
+    return True, f"{hooked} Firebase analytics/data-collection hooks conditionally blocked"
 
 
 def open_telemetry_blocked(index: dict) -> tuple[bool, str]:
@@ -998,8 +1112,12 @@ def main() -> int:
         "atlas": atlas_runtime_blocked(patched_index),
         "diagmon": diagmon_writers_stubbed(patched_index),
         "health_analytics": health_analytics_blocked(patched_index),
+        "insight_analytics": insight_analytics_blocked(patched_index),
         "firebase": firebase_analytics_blocked(patched_index),
         "open_telemetry": open_telemetry_blocked(patched_index),
+        "ai_health_data": ai_health_data_blocked(patched_index),
+        "network_logs": network_logs_blocked(patched_index),
+        "precise_location": precise_location_blocked(patched_index),
     }
     for name, (ok, detail) in diagnostic_checks.items():
         print(f"Telemetry {name}: {'OK' if ok else 'FAIL'} — {detail}")

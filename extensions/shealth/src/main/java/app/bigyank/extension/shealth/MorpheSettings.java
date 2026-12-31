@@ -37,6 +37,9 @@ public final class MorpheSettings {
             MorpheRuntime.KEY_HEALTH_ANALYTICS,
             MorpheRuntime.KEY_FIREBASE_ANALYTICS,
             MorpheRuntime.KEY_OPEN_TELEMETRY,
+            MorpheRuntime.KEY_AI_HEALTH_DATA,
+            MorpheRuntime.KEY_NETWORK_LOGS,
+            MorpheRuntime.KEY_PRECISE_LOCATION,
     };
 
     private static final String[] LABELS = {
@@ -46,9 +49,12 @@ public final class MorpheSettings {
             "Bloquer les diagnostics Samsung",
             "Partage de données hors Samsung",
             "Retour après la connexion Web",
-            "Bloquer Health/UEP analytics",
+            "Bloquer Health/UEP et Insight analytics",
             "Bloquer Firebase analytics",
             "Bloquer OpenTelemetry/BWell",
+            "Bloquer les données santé de l’assistant AI",
+            "Bloquer les journaux réseau HTTP",
+            "Bloquer la localisation précise",
     };
 
     private static final String[] SUMMARIES = {
@@ -58,9 +64,12 @@ public final class MorpheSettings {
             "Bloquer Atlas, DiagMon et les diagnostics",
             "Autoriser le partage hors appareils Samsung",
             "Rouvrir Health après la connexion Web",
-            "Bloquer Health/UEP et la télémétrie de synchronisation",
-            "Bloquer les mesures d’audience Firebase",
+            "Bloquer Health/UEP, Insight et la télémétrie de synchronisation",
+            "Bloquer les mesures d’audience et la collecte automatique Firebase",
             "Utiliser l’instance OpenTelemetry/BWell sans opération",
+            "Empêcher l’envoi Healix à Samsung Health AI (assistant AI limité)",
+            "Ne pas journaliser les en-têtes et corps des requêtes",
+            "Empêcher les requêtes météo identifiées avec coordonnées GPS",
     };
 
     private MorpheSettings() {
