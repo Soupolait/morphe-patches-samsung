@@ -17,6 +17,7 @@ from preflight_fingerprints import (  # noqa: E402
     DexMethod,
     Fingerprint,
     FUNCTION1_INVOKE,
+    GENERAL_HEADER_ID,
     RESPONSE_ACTIVITY,
     SIGNIN_ACTIVITY,
     has_six_x_account_redirect,
@@ -353,6 +354,16 @@ def _method(index: dict, cls: str, name: str) -> DexMethod | None:
     return next((m for m in index.get(cls, []) if m.name == name), None)
 
 
+def _general_header(ins) -> bool:
+    if not ins.get_name().startswith("const"):
+        return False
+    output = ins.get_output() or ""
+    try:
+        return int(output.rsplit(",", 1)[-1].strip(), 0) == GENERAL_HEADER_ID
+    except (ValueError, IndexError):
+        return False
+
+
 def settings_row_hook(index: dict) -> tuple[bool, str]:
     candidates = [
         m
@@ -369,40 +380,107 @@ def settings_row_hook(index: dict) -> tuple[bool, str]:
         return False, "settings list builder not found"
     for meth in candidates:
         body = instructions_of(meth)
-        if not body or "MorpheSettings;->createItem(Landroid/app/Activity;)Ljava/lang/Object;" not in (
-            body[0].get_output() or ""
-        ):
+        outputs = [ins.get_output() or "" for ins in body]
+        create_indices = [
+            i for i, output in enumerate(outputs)
+            if "MorpheSettings;->createItem(Landroid/app/Activity;)Ljava/lang/Object;" in output
+        ]
+        if len(create_indices) != 1:
             continue
-        prefix = body[:8]
-        names = [ins.get_name() for ins in prefix]
-        outputs = [ins.get_output() or "" for ins in prefix]
-        if names != [
+        create_index = create_indices[0]
+        prefix = body[create_index:create_index + 4]
+        if len(prefix) != 4 or [ins.get_name() for ins in prefix] != [
             "invoke-static",
             "move-result-object",
             "check-cast",
-            "new-instance",
-            "invoke-direct",
-            "iget-object",
             "invoke-virtual",
-            "move-result",
         ]:
             continue
-        if "Lbnx;" not in outputs[2] or "Ljnx;" not in outputs[3]:
+        prefix_outputs = outputs[create_index:create_index + 4]
+        if "Lbnx;" not in prefix_outputs[2] or "Ljava/util/ArrayList;->add(" not in prefix_outputs[3]:
             continue
-        if "Ljnx;-><init>(Lbnx;)V" not in outputs[4] or SETTINGS_ACTIVITY + "->b" not in outputs[5]:
+        if any(SETTINGS_ACTIVITY + "->b" in output for output in prefix_outputs):
             continue
-        return True, f"{meth.name}() adds the Morphe row at method entry with a valid activity register"
-    return False, "createItem is absent, malformed, or placed after the activity register has been reused"
+        create_registers = registers_before_ref(prefix_outputs[0])
+        add_registers = registers_before_ref(prefix_outputs[3])
+        if not create_registers or len(add_registers) < 2:
+            continue
+        activity_registers = {
+            field_registers[-1]
+            for output in outputs
+            if SETTINGS_ACTIVITY + "->b" in output
+            if (field_registers := registers_before_ref(output))
+        }
+        if create_registers[0] not in activity_registers:
+            continue
+        header_indices = [i for i in range(create_index) if _general_header(body[i])]
+        if not header_indices:
+            continue
+        header_index = header_indices[-1]
+        header_adds = [
+            i for i in range(header_index + 1, create_index)
+            if "Ljava/util/ArrayList;->add(" in outputs[i]
+        ]
+        if len(header_adds) != 1:
+            continue
+        header_registers = registers_before_ref(outputs[header_adds[0]])
+        if not header_registers or header_registers[0] != add_registers[0]:
+            continue
+        if not any("Lpyg;->A(Ljava/util/ArrayList;)V" in output for output in outputs[create_index + 4:]):
+            continue
+        return True, f"{meth.name}() adds one row at the top of the General section through its local list"
+    return False, "createItem is not a single local-list insertion immediately after the General header"
+
+
+def _is_settings_class(cls: str) -> bool:
+    return cls == SETTINGS_CLASS or cls.startswith(SETTINGS_CLASS[:-1] + "$$")
+
+
+def _window_flag(index: dict, method_name: str, flag_name: str, mask: int) -> bool:
+    for cls, methods in index.items():
+        if not _is_settings_class(cls):
+            continue
+        for meth in methods:
+            body = instructions_of(meth)
+            for i, ins in enumerate(body):
+                output = ins.get_output() or ""
+                if f"Landroid/view/Window;->{method_name}" not in output:
+                    continue
+                invoke_registers = registers_before_ref(output)
+                if len(invoke_registers) < 2:
+                    continue
+                value_register = invoke_registers[1]
+                for previous in reversed(body[max(0, i - 4):i]):
+                    previous_output = previous.get_output() or ""
+                    previous_registers = registers_before_ref(previous_output)
+                    if not previous_registers or previous_registers[0] != value_register:
+                        continue
+                    if flag_name in previous_output:
+                        return True
+                    if not previous.get_name().startswith("const"):
+                        continue
+                    try:
+                        value = int(previous_output.rsplit(",", 1)[-1].strip(), 0)
+                    except (ValueError, IndexError):
+                        continue
+                    if value & mask == mask:
+                        return True
+    return False
 
 
 def settings_screen(index: dict) -> tuple[bool, str]:
     outputs = [
         ins.get_output() or ""
-        for meth in index.get(SETTINGS_CLASS, [])
+        for cls, methods in index.items()
+        if _is_settings_class(cls)
+        for meth in methods
         for ins in instructions_of(meth)
     ]
     checks = {
         "Dialog content": ("Landroid/app/Dialog;->setContentView",),
+        "Native layout inflation": ("Landroid/view/LayoutInflater;->inflate",),
+        "Native resource lookup": ("Landroid/content/res/Resources;->getIdentifier",),
+        "Native view lookup": ("Landroid/view/View;->findViewById",),
         "ScrollView": ("Landroid/widget/ScrollView;-><init>",),
         "Switch": ("Landroid/widget/Switch;-><init>",),
         "Switch checked state": (
@@ -414,6 +492,13 @@ def settings_screen(index: dict) -> tuple[bool, str]:
             "Landroid/widget/CompoundButton;->setOnCheckedChangeListener",
         ),
         "Full-screen window": ("Landroid/view/Window;->setLayout",),
+        "Edge-to-edge window": ("Landroid/view/Window;->setDecorFitsSystemWindows",),
+        "Window inset listener": ("Landroid/view/View;->setOnApplyWindowInsetsListener",),
+        "Modern window insets": ("Landroid/view/WindowInsets;->getInsets",),
+        "System bars inset type": ("Landroid/view/WindowInsets$Type;->systemBars",),
+        "Bottom window inset": ("Landroid/view/WindowInsets;->getSystemWindowInsetBottom",),
+        "Status bar color": ("Landroid/view/Window;->setStatusBarColor",),
+        "Navigation bar color": ("Landroid/view/Window;->setNavigationBarColor",),
         "Rounded cards": ("Landroid/graphics/drawable/GradientDrawable;->setCornerRadius",),
     }
     missing = [
@@ -421,9 +506,13 @@ def settings_screen(index: dict) -> tuple[bool, str]:
         for name, needles in checks.items()
         if not any(needle in output for needle in needles for output in outputs)
     ]
+    if not _window_flag(index, "addFlags", "FLAG_LAYOUT_NO_LIMITS", 0x80000200):
+        missing.append("Layout behind system bars")
+    if not _window_flag(index, "clearFlags", "FLAG_DIM_BEHIND", 0x00000002):
+        missing.append("Dim behind cleared")
     if missing:
         return False, "missing " + ", ".join(missing)
-    return True, "full-screen Dialog, ScrollView, Switch listeners and rounded cards"
+    return True, "native Samsung row, edge-to-edge opaque Dialog, window insets, switches and rounded cards"
 
 
 def promotion_menu_hooks(index: dict) -> tuple[bool, str]:

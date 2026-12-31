@@ -69,9 +69,9 @@ All patches default **on**. The new commercial/telemetry hooks are verified only
 
 Enable **Morphe runtime settings** when building the patched APK, then open:
 
-**Samsung Health → Settings → Patchs Morphe**
+**Samsung Health → Settings → General → Patchs Morphe**
 
-The row is inserted at the top of the settings list and opens a full-screen, OneUI-style submenu with a back button, scrollable rounded cards and one native switch per function:
+The row is inserted at the top of the **General** section using Samsung's own settings layout and section builder, so its colors, rounded corners, dividers and recycling match the neighboring rows. It opens an edge-to-edge, OneUI-style submenu with a back button, scrollable rounded cards, one native switch per function, and content padding that keeps it clear of the status and navigation bars:
 
 | Switch | Behavior when enabled |
 | :--- | :--- |
@@ -114,7 +114,7 @@ The privacy switches target only the identified senders in this APK. They do **n
 6. Choose the install mode **before patching**:
    - **Standard:** patch, uninstall stock Health because of the signature mismatch, then install the patched APK. Samsung Account services and the identified Watch signature gates can reject the re-signed package.
    - **Root mount (rooted device):** select **Root mount mode**, keep or install the exact stock 7.1.4.003 APK, patch in that mode, then tap **Mount**. This preserves the stock PackageManager identity and is the recommended candidate for cloud and Watch synchronization.
-7. Open **Health → Settings → Patchs Morphe** (at the top of the list) to change runtime options.
+7. Open **Health → Settings → General → Patchs Morphe** (the first row in General) to change runtime options.
 
 Morphe's default keystore is sufficient; no custom JKS is required. Turn off Health auto-update after installation. A standard patched APK cannot be converted to root mount afterwards: patch again in root mount mode.
 
@@ -156,7 +156,7 @@ Use root mount mode **before patching**, keep the exact stock **7.1.4.003** unde
 
 ### « Patchs Morphe » is missing
 
-Confirm that the installed APK was built with the intended bundle and **Morphe runtime settings**, not an older bundle cached by Morphe Manager. The entry is a row at the **top** of Health settings, not a floating button. Rebuild/reinstall from the intended bundle and send the Morphe patch log if it is still absent; desktop verification cannot prove what is installed on a phone.
+Confirm that the installed APK was built with the intended bundle and **Morphe runtime settings**, not an older bundle cached by Morphe Manager. The entry is the first row of the **General** section, not a floating button or a row above Samsung Account. Rebuild/reinstall from the intended bundle and send the Morphe patch log if it is still absent; desktop verification cannot prove what is installed on a phone.
 
 ### « Service inaccessible » during backup or synchronization
 
@@ -182,17 +182,19 @@ Check that the corresponding runtime switch is enabled and restart the screen. T
 
 The current development revision passed sequentially:
 
-- **41 unit tests** with `python3 -m unittest discover -s scripts/tests`;
+- **42 unit tests** with `python3 -m unittest discover -s scripts/tests`;
 - `:patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**;
-- stock-APK preflight on 7.1.4.003 — **PASS**, all hard checks OK, including **20 required account/sync anchors**;
-- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, **65 classes changed**, completed in **61.1 s with exit code 0**;
+- stock-APK preflight on 7.1.4.003 — **PASS**, all hard checks OK, including **20 required account/sync anchors** and the General section anchor;
+- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 7 patches applied, **65 classes changed**, completed in **59.3 s with exit code 0**;
 - `dexdump/d8` verification of 11 DEX files, cross-DEX hierarchy checks, signed APK verification, and direct `apksigner verify` (v2 Morphe signature);
-- `scripts/verify_patched.py` — **PASS**, including 20 preserved account/sync anchors, **28 interface resolver calls**, the settings row at `A1()` entry, the full-screen switch submenu, five menu visibility gateways, and all previous runtime guards;
+- `scripts/verify_patched.py` — **PASS**, including 20 preserved account/sync anchors, **28 interface resolver calls**, one settings row at the top of General through its local section list, the native Samsung row layout, edge-to-edge window flags and system-bar insets, five menu visibility gateways, and all previous runtime guards;
+- direct DEX readback — `createItem` is between the General header and `Unités de mesure`, uses the same local list register, and has no direct insertion into the global settings list;
+- regression check — the previous settings APK is rejected for its global row injection and floating dialog;
 - targeted stock-versus-patched disassembly diffs — **empty** for `SamsungAccountOdcConnection` and its inner classes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter`, and `SeMobileServiceBindManager$ServiceHandler`.
 
-The verified local bundle was `patches-1.0.0.mpp`; this branch artifact is **not** the already published `v1.0.0` release. Select the bundle built from the intended revision rather than relying on its local version number.
+The verified local bundle was `patches-1.1.0.mpp`; this branch artifact is **not** the already published `v1.1.0` release. Select the bundle built from the intended revision rather than relying on its local version number.
 
-These are **desktop/static checks only**. The settings row was confirmed on a device in an earlier iteration, but that does not validate this APK. The new full-screen submenu, its nine switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, and Watch synchronization still need device testing.
+These are **desktop/static checks only**. Device screenshots exposed the earlier row duplication and window-layout bugs, but they do not validate this corrected APK. Swipe down/up reconstruction, the native General row style, edge-to-edge layout behind the system bars, all nine switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, and Watch synchronization still need device testing.
 
 ## Building
 

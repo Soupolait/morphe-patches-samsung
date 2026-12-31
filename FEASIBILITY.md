@@ -8,22 +8,25 @@
 - Les promotions et la collecte sont traitées sur les **surfaces identifiées dans cet APK**, sans garantie sur les formats futurs ou tous les contenus pilotés par serveur.
 - La synchronisation Watch4/7 n'est pas déclarée corrigée. Le montage root est une piste étayée pour les contrôles PackageManager identifiés, à valider sur le téléphone et la montre.
 
-Cette révision est validée sur ordinateur, pas encore sur appareil. Les captures fournies pour les révisions précédentes ont servi de rapports de bug, pas de validation de l'APK final. La ligne de paramètres avait été confirmée sur appareil dans une itération antérieure, mais le nouveau sous-menu et le correctif de synchronisation restent à tester.
+Cette révision est validée sur ordinateur, pas encore sur appareil. Les captures fournies ont successivement servi à corriger l'absence de la ligne, puis son style, sa duplication après un swipe down/up et le fenêtrage du sous-menu. Elles ne valident pas l'APK final : la reconstruction de la liste, le style natif de Général, les inserts des barres système, le nouveau sous-menu et le correctif de synchronisation restent à tester sur appareil.
 
 ## Constats sur l'APK stock
 
 L'APK 7.1.4.003 contient 70 967 classes, 385 576 méthodes et 9 DEX. Son paquet est `com.sec.android.app.shealth`, avec `minSdk 29` et `targetSdk 36`.
 
-### Entrée « Patchs Morphe » absente
+### Entrée « Patchs Morphe » : position, style et duplication
 
-L'écran photographié est cohérent avec `HomeSettingsMainActivity`, dont le constructeur de liste est `A1()`. L'ancienne injection était pourtant présente statiquement, ce qui démontrait qu'une simple présence d'appel ne prouvait pas son exécutabilité :
+L'écran photographié est cohérent avec `HomeSettingsMainActivity`, dont le constructeur de liste est `A1()`. Les premières injections étaient présentes statiquement mais incorrectes :
 
-- dans `onCreate()`, le registre physique de `p0` est réutilisé pour des vues Samsung avant le retour final ;
-- à la fin de `A1()`, ce registre est réutilisé pour contenir la `ArrayList` des paramètres.
+- dans `onCreate()` ou à la fin de `A1()`, le registre physique de `p0` pouvait être réutilisé pour une vue ou une `ArrayList` au lieu de l'`Activity` ;
+- l'ajout à l'index 0 de `A1()` insérait un `jnx` construit manuellement dans la liste globale `HomeSettingsMainActivity.b`, au-dessus de la section Compte Samsung et sans passer par le styleur de section ;
+- à chaque reconstruction de `A1()`, cet ajout global créait une nouvelle entrée Morphe, d'où la duplication visible après un swipe down/up.
 
-Un appel injecté à ces retours pouvait donc recevoir le mauvais type au lieu de l'`Activity`. La révision de travail supprime le hook `onCreate` et le bouton flottant. Elle injecte `MorpheSettings.createItem(Activity)` comme première instruction de `A1()`, où `p0` est encore l'activité, puis ajoute une vraie ligne à la liste avant les lignes Samsung. Le vérificateur impose cette position et les huit instructions du préfixe pour empêcher une régression.
+La révision actuelle repère l'en-tête `common_tracker_general` (`0x7f14053e`, `2132018494`), puis insère uniquement le proxy `bnx` dans la **liste locale de cette section**, immédiatement après l'en-tête et avant `Unités de mesure`. Samsung appelle ensuite `pyg.A(ArrayList)`, qui filtre l'élément, crée le `jnx`, attribue les propriétés de coins et applique le recyclage normal. Il n'y a plus aucun ajout direct à la liste globale. Le vérificateur impose un seul appel, le même registre de liste que l'en-tête, le registre Activity valide et l'absence d'insertion globale.
 
-La distribution peut également expliquer un ancien comportement : `patches-bundle.json` référençait encore une release amont. Tant que semantic-release n'a pas attribué et publié la prochaine version, il faut sélectionner le `.mpp` construit depuis la révision voulue plutôt que supposer que « Add to Morphe » la contient. Le bundle local de validation porte le numéro Gradle `1.0.0`, mais son contenu est différent de la release publique `v1.0.0` déjà publiée : le numéro local ne suffit donc pas à identifier l'artefact.
+La vue utilise le layout Samsung existant `home_settings_main_item_layout`, résolu par nom, avec son `SeslRoundedLinearLayout`, son titre et ses couleurs natives. Les vues de sous-titre et de switch sont masquées. Le proxy met cette vue en cache comme les entrées Samsung, au lieu d'en créer une nouvelle à chaque appel de l'adaptateur. Un repli programmatique subsiste si le layout n'existe plus sur une autre version.
+
+La distribution peut également expliquer un ancien comportement : `patches-bundle.json` référençait encore une release amont. Tant que semantic-release n'a pas attribué et publié la prochaine version, il faut sélectionner le `.mpp` construit depuis la révision voulue plutôt que supposer que « Add to Morphe » la contient. Le bundle local de validation porte le numéro Gradle `1.1.0`, mais son contenu est différent de la release publique `v1.1.0` déjà publiée : le numéro local ne suffit donc pas à identifier l'artefact.
 
 ### Promotion de la page d'accueil — issue #6
 
@@ -85,9 +88,9 @@ Le root mount est donc une piste sérieuse pour les gates identifiés, pas une p
 `extensions/shealth.mpe` contient :
 
 - `MorpheRuntime` : préférences privées persistantes, résolveur de compte bidirectionnel, suivi des vues promotionnelles, visibilité stock des `MenuItem` et endpoints bloqués ;
-- `MorpheSettings` : ligne programmatique **Patchs Morphe** et sous-menu plein écran de style OneUI à neuf interrupteurs, sans activité ni layout Samsung décodé.
+- `MorpheSettings` : ligne native **Patchs Morphe** dans Général et sous-menu edge-to-edge de style OneUI à neuf interrupteurs, sans activité, ressource ajoutée ni layout Samsung décodé.
 
-La ligne utilise un proxy dynamique pour l'interface interne `bnx`, enveloppé dans `jnx` par le bytecode. Ses méthodes fournissent la vue, la visibilité et `SettingType.ITEM` attendus par l'adaptateur Samsung. Le clic ouvre un `Dialog` plein écran avec retour, titre, `ScrollView`, cartes arrondies et un `Switch` natif par fonction ; les couleurs proviennent du thème clair/sombre et les actions globales sont conservées. Les préférences sont dans `app.bigyank.morphe.preferences`. Toutes les options sont activées par défaut. Knox et le compte Samsung peuvent nécessiter un redémarrage ; les vues et l'entrée de menu restaurent leur visibilité stock lorsqu'on désactive le blocage.
+La ligne utilise un proxy dynamique pour l'interface interne `bnx`, enveloppé dans `jnx` par `pyg.A` et non plus par le bytecode injecté. Ses méthodes fournissent la vue Samsung mise en cache, la visibilité et `SettingType.ITEM` attendus par l'adaptateur. Le clic ouvre un `Dialog` avec retour, titre, `ScrollView`, cartes arrondies et un `Switch` natif par fonction. La fenêtre utilise un thème d'activité, `MATCH_PARENT`, `FLAG_LAYOUT_NO_LIMITS`, des barres système opaques de la même couleur que le fond et aucun dim derrière. Sur Android 11+, `setDecorFitsSystemWindows(false)` et `WindowInsets.Type.systemBars()` appliquent les inserts modernes ; Android 10 conserve le chemin legacy. Le contenu est ainsi dessiné derrière les barres sans être coupé par elles, et la page précédente ne reste pas visible derrière la fenêtre. Les couleurs proviennent du thème clair/sombre et les actions globales sont conservées. Les préférences sont dans `app.bigyank.morphe.preferences`. Toutes les options sont activées par défaut. Knox et le compte Samsung peuvent nécessiter un redémarrage ; les vues et l'entrée de menu restaurent leur visibilité stock lorsqu'on désactive le blocage.
 
 ### Bytecode conditionnel
 
@@ -124,7 +127,7 @@ Le correctif conserve les chemins réels du compte, d'`AccountManager`, d'ODC et
 | Firebase | `logToScion`, `logToFirelog`, export BigQuery |
 | OpenTelemetry/BWell | retour conditionnel du singleton no-op |
 | Partage Health | 5 résultats dans 3 écrans |
-| Paramètres | 9 clés runtime, `createItem` en première instruction de `A1()` et sous-menu plein écran à 9 `Switch` ; aucun hook `onCreate` |
+| Paramètres | 9 clés runtime, un `createItem` unique dans la liste locale de Général avant `Unités de mesure`, layout Samsung natif mis en cache et sous-menu edge-to-edge à 9 `Switch` avec inserts ; aucun hook `onCreate` ni ajout global |
 
 Limites explicites :
 
@@ -138,16 +141,18 @@ Limites explicites :
 
 Les commandes ont été exécutées séquentiellement avec JDK 21, Morphe Desktop 2.9.0 et le SDK Android local :
 
-1. `python3 -m unittest discover -s scripts/tests` — **41 tests OK**.
-2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, bundle local `patches-1.0.0.mpp`.
-3. `scripts/preflight_fingerprints.py` sur l'APK stock — **PASS**, tous les contrôles durs OK, dont **20 ancres compte/synchronisation requises**.
-4. Morphe Desktop avec `java -Xmx2g` sur l'APK stock — **7 patchs appliqués**, **65 classes modifiées**, terminé en **61,1 s avec le code 0**.
+1. `python3 -m unittest discover -s scripts/tests` — **42 tests OK**.
+2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, bundle local `patches-1.1.0.mpp`.
+3. `scripts/preflight_fingerprints.py` sur l'APK stock — **PASS**, tous les contrôles durs OK, dont **20 ancres compte/synchronisation requises** et l'ancre de la section Général.
+4. Morphe Desktop avec `java -Xmx2g` sur l'APK stock — **7 patchs appliqués**, **65 classes modifiées**, terminé en **59,3 s avec le code 0**.
 5. Vérification Morphe/SDK — **11 DEX validés avec dexdump/d8**, hiérarchie inter-DEX validée, APK signé puis vérification APK SDK terminée. `apksigner verify` confirme également la **signature v2 Morphe**.
-6. `scripts/verify_patched.py` sur cet APK final — **PASS** : 20 ancres de synchronisation préservées, **28 appels de résolveurs d'interface**, paramètres à l'entrée de `A1()`, sous-menu plein écran à interrupteurs, 5 passerelles de menu, aucun `setVisible` stock restant dans ces méthodes, mise à jour après `invoke-super`, et tous les gardes historiques.
-7. Diff de disassembly stock contre APK final — **vide** pour `SamsungAccountOdcConnection` et ses classes internes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter` et `SeMobileServiceBindManager$ServiceHandler`.
+6. `scripts/verify_patched.py` sur cet APK final — **PASS** : 20 ancres de synchronisation préservées, **28 appels de résolveurs d'interface**, une ligne unique en haut de Général via sa liste locale, layout Samsung natif, flags edge-to-edge et inserts des barres système, 5 passerelles de menu et tous les gardes historiques.
+7. Lecture directe du DEX final — `createItem` se trouve entre l'en-tête Général et `Unités de mesure`, utilise le même registre de liste locale `v1` et le registre Activity `v7`, sans insertion directe dans `HomeSettingsMainActivity.b`.
+8. Test de régression — l'APK précédent est rejeté pour son injection globale et son ancien `Dialog` flottant.
+9. Diff de disassembly stock contre APK final — **vide** pour `SamsungAccountOdcConnection` et ses classes internes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter` et `SeMobileServiceBindManager$ServiceHandler`.
 
-Le bundle local `patches-1.0.0.mpp` utilisé pour ces contrôles n'est pas la release publique `v1.0.0` : cette dernière ne contient ni le correctif de synchronisation ni le nouveau sous-menu. Il faut donc sélectionner le `.mpp` construit depuis la révision voulue, sans se fier au seul numéro local.
+Le bundle local `patches-1.1.0.mpp` utilisé pour ces contrôles n'est pas la release publique `v1.1.0`. Il faut donc sélectionner le `.mpp` construit depuis la révision voulue, sans se fier au seul numéro local.
 
 Une exécution précédente avec un heap de 3 Go avait été tuée avec le code 137 pendant la dernière vérification APK, après signature. Après inspection de l'étape et de la mémoire, l'exécution finale avec 2 Go a abouti normalement ; seul cet artefact final est utilisé pour les résultats ci-dessus.
 
-Aucun test de cette révision n'a été effectué sur émulateur ou appareil physique. Le lancement de cet APK, le nouveau sous-menu et ses neuf interrupteurs, les actions globales, le login réel, les achats éventuels, le basculement runtime, la sauvegarde/restauration cloud avec root mount et la synchronisation Watch restent à valider sur appareil. La ligne de paramètres avait été confirmée dans une itération antérieure, ce qui ne valide pas l'APK final. Aucun APK, cache, SDK ou artefact de build n'est destiné à être commité.
+Aucun test de cette révision n'a été effectué sur émulateur ou appareil physique. Le lancement de cet APK, les swipe down/up sans duplication, le style natif de la ligne Général, le sous-menu edge-to-edge sans page précédente visible ni contenu coupé par les boutons de navigation, les neuf interrupteurs, les actions globales, le login réel, les achats éventuels, le basculement runtime, la sauvegarde/restauration cloud avec root mount et la synchronisation Watch restent à valider sur appareil. Aucun APK, cache, SDK ou artefact de build n'est destiné à être commité.
