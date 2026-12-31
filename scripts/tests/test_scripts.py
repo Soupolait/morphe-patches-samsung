@@ -151,12 +151,21 @@ class RuntimeSourceChecks(unittest.TestCase):
         self.assertIn("dialog.setContentView(createScreen(activity, dialog, switches))", settings)
         self.assertIn("toggle.setOnCheckedChangeListener", settings)
         self.assertIn("WindowManager.LayoutParams.MATCH_PARENT", settings)
+        self.assertIn("View[] cachedRow = new View[1]", settings)
+        self.assertIn('"home_settings_main_item_layout", "layout"', settings)
+        self.assertIn("WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS", settings)
+        self.assertIn("window.setDecorFitsSystemWindows(false)", settings)
+        self.assertIn("root.setOnApplyWindowInsetsListener", settings)
         self.assertNotIn("setMultiChoiceItems", settings)
 
     def test_settings_row_and_promotion_menu_use_targeted_anchors(self):
         settings_patch = (self.SHEALTH / "RuntimeSettingsPatch.kt").read_text(encoding="utf-8")
-        self.assertIn("findMutableMethodOf(populate).addInstructions(\n            0,", settings_patch)
+        self.assertIn("GENERAL_HEADER_ID = 0x7f14053e", settings_patch)
+        self.assertIn("val section = instructions?.let(::findGeneralSection)", settings_patch)
+        self.assertIn("section.insertionIndex", settings_patch)
         self.assertIn("check-cast t0, $SETTINGS_ITEM_INTERFACE", settings_patch)
+        self.assertNotIn("SETTINGS_ITEM_WRAPPER", settings_patch)
+        self.assertNotIn("findMutableMethodOf(populate).addInstructions(\n            0,", settings_patch)
         self.assertNotIn("onCreateReturns", settings_patch)
         promotion_patch = (self.SHEALTH / "PromotionPanelStubber.kt").read_text(encoding="utf-8")
         self.assertIn("PROMOTION_MENU_ITEM_ID = 0x7f0a10db", promotion_patch)
@@ -432,33 +441,65 @@ class VerifyChecks(unittest.TestCase):
         self.assertFalse(verify.promotion_display_path(index_of((cls, [stub, live])))[0])
         self.assertFalse(verify.promotion_display_path(index_of((cls, [])))[0])
 
-    def test_settings_row_must_be_injected_before_register_reuse(self):
+    def test_settings_general_preflight_anchor(self):
+        activity = method("A1", "()V", 0, ("const", f"v5, {preflight.GENERAL_HEADER_ID}"))
+        report = preflight.run_heuristics(index_of((verify.SETTINGS_ACTIVITY, [activity])), [])
+        anchor = heuristic(report, "settings_general_section")
+        self.assertEqual(anchor["status"], "OK")
+        self.assertEqual(anchor["hits"], 1)
+
+    def test_settings_row_must_use_the_local_general_section_list_once(self):
+        header = [
+            ("const", f"v5, {preflight.GENERAL_HEADER_ID}"),
+            ("invoke-direct", "v3, v5, Luqd;-><init>(I)V"),
+            ("invoke-virtual", "v1, v3, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z"),
+        ]
         create = [
             ("invoke-static", f"v7, {verify.SETTINGS_CLASS}->createItem(Landroid/app/Activity;)Ljava/lang/Object;"),
-            ("move-result-object", "v0"),
-            ("check-cast", "v0, Lbnx;"),
-            ("new-instance", "v1, Ljnx;"),
-            ("invoke-direct", "v1, v0, Ljnx;-><init>(Lbnx;)V"),
-            ("iget-object", f"v2, v7, {verify.SETTINGS_ACTIVITY}->b Ljava/util/ArrayList;"),
-            ("invoke-virtual", "v2, v1, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z"),
-            ("move-result", "v0"),
+            ("move-result-object", "v8"),
+            ("check-cast", "v8, Lbnx;"),
+            ("invoke-virtual", "v1, v8, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z"),
         ]
         stock = [
+            ("new-instance", "v3, Lefd;"),
+            ("invoke-virtual", "v0, v1, Lpyg;->A(Ljava/util/ArrayList;)V"),
             ("iget-object", f"v7, v7, {verify.SETTINGS_ACTIVITY}->b Ljava/util/ArrayList;"),
             ("iget-object", "v0, v0, Lpyg;->b Ljava/lang/Object;"),
             ("invoke-virtual", "v7, v0, Ljava/util/ArrayList;->addAll(Ljava/util/Collection;)Z"),
             ("return-void", ""),
         ]
-        at_entry = method("A1", "()V", 0, *create, *stock)
-        after_reuse = method("A1", "()V", 0, *stock[:-1], *create, stock[-1])
-        self.assertTrue(verify.settings_row_hook(index_of((verify.SETTINGS_ACTIVITY, [at_entry])))[0])
-        ok, detail = verify.settings_row_hook(index_of((verify.SETTINGS_ACTIVITY, [after_reuse])))
-        self.assertFalse(ok)
-        self.assertIn("register", detail)
+        valid = method("A1", "()V", 0, *header, *create, *stock)
+        self.assertTrue(verify.settings_row_hook(index_of((verify.SETTINGS_ACTIVITY, [valid])))[0])
 
-    def test_settings_screen_requires_full_screen_switches(self):
+        old_global = [
+            ("invoke-static", f"v7, {verify.SETTINGS_CLASS}->createItem(Landroid/app/Activity;)Ljava/lang/Object;"),
+            ("move-result-object", "v8"),
+            ("check-cast", "v8, Lbnx;"),
+            ("new-instance", "v9, Ljnx;"),
+            ("invoke-direct", "v9, v8, Ljnx;-><init>(Lbnx;)V"),
+            ("iget-object", f"v10, v7, {verify.SETTINGS_ACTIVITY}->b Ljava/util/ArrayList;"),
+            ("invoke-virtual", "v10, v9, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z"),
+        ]
+        wrong_list = create[:-1] + [("invoke-virtual", "v2, v8, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z")]
+        after_stock_item = header + [stock[0], ("invoke-virtual", "v1, v3, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z")] + create + stock
+        cases = {
+            "old global insertion": method("A1", "()V", 0, *old_global, *header, *stock),
+            "duplicate insertion": method("A1", "()V", 0, *header, *create, *create, *stock),
+            "wrong section register": method("A1", "()V", 0, *header, *wrong_list, *stock),
+            "not at section top": method("A1", "()V", 0, *after_stock_item),
+        }
+        for name, candidate in cases.items():
+            with self.subTest(name=name):
+                ok, detail = verify.settings_row_hook(index_of((verify.SETTINGS_ACTIVITY, [candidate])))
+                self.assertFalse(ok)
+                self.assertIn("General", detail)
+
+    def test_settings_screen_requires_native_row_and_edge_to_edge_insets(self):
         insns = [
             ("invoke-virtual", "v0, v1, Landroid/app/Dialog;->setContentView(Landroid/view/View;)V"),
+            ("invoke-virtual", "v0, v1, v2, v3, Landroid/view/LayoutInflater;->inflate(ILandroid/view/ViewGroup;Z)Landroid/view/View;"),
+            ("invoke-virtual", "v0, v1, v2, v3, Landroid/content/res/Resources;->getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"),
+            ("invoke-virtual", "v0, v1, Landroid/view/View;->findViewById(I)Landroid/view/View;"),
             ("new-instance", "v0, Landroid/widget/ScrollView;"),
             ("invoke-direct", "v0, v2, Landroid/widget/ScrollView;-><init>(Landroid/content/Context;)V"),
             ("new-instance", "v1, Landroid/widget/Switch;"),
@@ -466,14 +507,50 @@ class VerifyChecks(unittest.TestCase):
             ("invoke-virtual", "v1, v2, Landroid/widget/CompoundButton;->setChecked(Z)V"),
             ("invoke-virtual", "v1, v2, Landroid/widget/CompoundButton;->setOnCheckedChangeListener(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V"),
             ("invoke-virtual", "v0, v1, v2, Landroid/view/Window;->setLayout(II)V"),
+            ("const", "v2, 201326594"),
+            ("invoke-virtual", "v1, v2, Landroid/view/Window;->clearFlags(I)V"),
+            ("const", "v2, -2147483136"),
+            ("invoke-virtual", "v1, v2, Landroid/view/Window;->addFlags(I)V"),
+            ("invoke-virtual", "v0, v1, Landroid/view/View;->setOnApplyWindowInsetsListener(Landroid/view/View$OnApplyWindowInsetsListener;)V"),
+            ("invoke-static", "v0, Landroid/view/WindowInsets$Type;->systemBars()I"),
+            ("invoke-virtual", "v0, v1, Landroid/view/WindowInsets;->getInsets(I)Landroid/graphics/Insets;"),
+            ("invoke-virtual", "v0, Landroid/view/WindowInsets;->getSystemWindowInsetBottom()I"),
+            ("invoke-virtual", "v0, v1, Landroid/view/Window;->setStatusBarColor(I)V"),
+            ("invoke-virtual", "v0, v1, Landroid/view/Window;->setNavigationBarColor(I)V"),
             ("invoke-virtual", "v0, v1, Landroid/graphics/drawable/GradientDrawable;->setCornerRadius(F)V"),
         ]
-        index = index_of((verify.SETTINGS_CLASS, [method("show", "()V", 0, *insns)]))
+        api_class = verify.SETTINGS_CLASS[:-1] + "$$ExternalSyntheticApiModelOutline2;"
+        api = method(
+            "m",
+            "(Landroid/view/Window;Z)V",
+            0,
+            ("invoke-virtual", "v0, v1, Landroid/view/Window;->setDecorFitsSystemWindows(Z)V"),
+        )
+        index = index_of(
+            (verify.SETTINGS_CLASS, [method("show", "()V", 0, *insns)]),
+            (api_class, [api]),
+        )
         self.assertTrue(verify.settings_screen(index)[0])
-        broken = index_of((verify.SETTINGS_CLASS, [method("show", "()V", 0, *insns[:-2])]))
-        ok, detail = verify.settings_screen(broken)
+        for needle, expected in (
+            ("getInsets", "Modern window insets"),
+            ("getSystemWindowInsetBottom", "Bottom window inset"),
+            ("getIdentifier", "Native resource lookup"),
+            ("-2147483136", "Layout behind system bars"),
+            ("201326594", "Dim behind cleared"),
+        ):
+            with self.subTest(needle=needle):
+                broken_insns = [ins for ins in insns if needle not in ins[1]]
+                broken = index_of(
+                    (verify.SETTINGS_CLASS, [method("show", "()V", 0, *broken_insns)]),
+                    (api_class, [api]),
+                )
+                ok, detail = verify.settings_screen(broken)
+                self.assertFalse(ok)
+                self.assertIn(expected, detail)
+        without_api = index_of((verify.SETTINGS_CLASS, [method("show", "()V", 0, *insns)]))
+        ok, detail = verify.settings_screen(without_api)
         self.assertFalse(ok)
-        self.assertIn("Full-screen window", detail)
+        self.assertIn("Edge-to-edge window", detail)
 
     def test_const_string_hits_count_methods_not_occurrences(self):
         index = index_of(("Lx;", [

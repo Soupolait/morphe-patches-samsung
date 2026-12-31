@@ -3,15 +3,20 @@ package app.bigyank.extension.shealth;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -69,6 +74,7 @@ public final class MorpheSettings {
         } catch (ClassNotFoundException error) {
             throw new IllegalStateException("Samsung Health settings interface is unavailable", error);
         }
+        View[] cachedRow = new View[1];
         return Proxy.newProxyInstance(
                 settingInterface.getClassLoader(),
                 new Class<?>[]{settingInterface},
@@ -87,7 +93,10 @@ public final class MorpheSettings {
                     }
                     Class<?> returnType = method.getReturnType();
                     if (returnType == View.class) {
-                        return createRow(activity);
+                        if (cachedRow[0] == null) {
+                            cachedRow[0] = createRow(activity);
+                        }
+                        return cachedRow[0];
                     }
                     if (returnType == Boolean.TYPE) {
                         return true;
@@ -103,6 +112,51 @@ public final class MorpheSettings {
     }
 
     private static View createRow(Activity activity) {
+        View stockRow = createStockRow(activity);
+        return stockRow != null ? stockRow : createFallbackRow(activity);
+    }
+
+    private static View createStockRow(Activity activity) {
+        int layoutId = resourceId(activity, "home_settings_main_item_layout", "layout");
+        int titleId = resourceId(activity, "title", "id");
+        if (layoutId == 0 || titleId == 0) {
+            return null;
+        }
+        View row;
+        try {
+            row = LayoutInflater.from(activity).inflate(layoutId, null, false);
+        } catch (Resources.NotFoundException error) {
+            return null;
+        }
+        TextView title = row.findViewById(titleId);
+        if (title == null) {
+            return null;
+        }
+        title.setText("Patchs Morphe");
+        hideStockView(activity, row, "sub_text");
+        hideStockView(activity, row, "sub_text_with_color");
+        hideStockView(activity, row, "switch_layout");
+        row.setFocusable(true);
+        row.setOnClickListener(view -> show(activity));
+        return row;
+    }
+
+    private static void hideStockView(Activity activity, View row, String name) {
+        int id = resourceId(activity, name, "id");
+        if (id == 0) {
+            return;
+        }
+        View view = row.findViewById(id);
+        if (view != null) {
+            view.setVisibility(View.GONE);
+        }
+    }
+
+    private static int resourceId(Activity activity, String name, String type) {
+        return activity.getResources().getIdentifier(name, type, activity.getPackageName());
+    }
+
+    private static View createFallbackRow(Activity activity) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setLayoutParams(new ViewGroup.LayoutParams(
@@ -139,7 +193,10 @@ public final class MorpheSettings {
     }
 
     private static void show(Activity activity) {
-        Dialog dialog = new Dialog(activity);
+        int theme = isNight(activity)
+                ? android.R.style.Theme_DeviceDefault_NoActionBar
+                : android.R.style.Theme_DeviceDefault_Light_NoActionBar;
+        Dialog dialog = new Dialog(activity, theme);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         Switch[] switches = new Switch[KEYS.length];
         dialog.setContentView(createScreen(activity, dialog, switches));
@@ -147,13 +204,35 @@ public final class MorpheSettings {
         Window window = dialog.getWindow();
         if (window != null) {
             int screenColor = screenColor(activity);
+            window.clearFlags(
+                    WindowManager.LayoutParams.FLAG_DIM_BEHIND
+                            | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                            | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+            window.addFlags(
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             window.setLayout(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT);
-            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setBackgroundDrawable(new ColorDrawable(screenColor));
             window.setStatusBarColor(screenColor);
             window.setNavigationBarColor(screenColor);
+            if (Build.VERSION.SDK_INT >= 28) {
+                window.setNavigationBarDividerColor(screenColor);
+                WindowManager.LayoutParams attributes = window.getAttributes();
+                attributes.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(attributes);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                window.setDecorFitsSystemWindows(false);
+            } else {
+                window.getDecorView().setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            }
+            window.getDecorView().requestApplyInsets();
         }
     }
 
@@ -171,7 +250,11 @@ public final class MorpheSettings {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(screenColor);
-        root.setFitsSystemWindows(true);
+        root.setFitsSystemWindows(false);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            applyWindowInsets(view, insets);
+            return insets;
+        });
         root.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -264,6 +347,19 @@ public final class MorpheSettings {
         addActionButton(activity, actions, "Tout activer", accentColor,
                 view -> setAll(switches, true));
         return root;
+    }
+
+    private static void applyWindowInsets(View view, WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return;
+        }
+        view.setPadding(
+                insets.getSystemWindowInsetLeft(),
+                insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(),
+                insets.getSystemWindowInsetBottom());
     }
 
     private static void addSwitchCard(

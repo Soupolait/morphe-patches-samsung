@@ -44,6 +44,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SHEALTH_DIR = REPO_ROOT / "patches/src/main/kotlin/app/bigyank/patches/shealth"
 FINGERPRINTS_KT = SHEALTH_DIR / "Fingerprints.kt"
 CONSTANTS_KT = REPO_ROOT / "patches/src/main/kotlin/app/bigyank/patches/shared/Constants.kt"
+GENERAL_HEADER_ID = 0x7F14053E
 
 REAL_ACCOUNT_CLASS_PREFIXES = (
     "Lcom/samsung/android/sdk/healthdata/privileged/",
@@ -110,6 +111,23 @@ def missing_account_sync_methods(index: dict) -> list[str]:
         for method_name in sorted(method_names)
         if not any(m.name == method_name for m in index.get(class_type, []))
     ]
+
+
+def settings_general_sections(index: dict) -> list[str]:
+    found = []
+    for cls, meth in methods_in(index, "HomeSettingsMainActivity"):
+        for ins in instruction_list(meth):
+            if not ins.get_name().startswith("const"):
+                continue
+            output = ins.get_output() or ""
+            try:
+                literal = int(output.rsplit(",", 1)[-1].strip(), 0)
+            except (ValueError, IndexError):
+                continue
+            if literal == GENERAL_HEADER_ID:
+                found.append(f"{cls}->{meth.name}")
+                break
+    return found
 
 # dexlib2 AccessFlags bits — fingerprint flags must be a subset of the method's.
 ACCESS_FLAG_BITS = {
@@ -672,6 +690,9 @@ def run_heuristics(index: dict, dex_buffers: list[bytes]) -> list[dict]:
             "status": sync_status,
         }
     )
+
+    found = settings_general_sections(index)
+    hits("settings_general_section", len(found), found)
 
     # PromotionPanelStubber.kt — Discover+ ad card display path
     # (stable log tag; names/continuation/Unit are obfuscated per build)
