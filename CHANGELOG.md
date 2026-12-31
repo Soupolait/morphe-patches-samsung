@@ -1,3 +1,9 @@
+## [1.1.1](https://github.com/Soupolait/morphe-patches-samsung/compare/v1.1.0...v1.1.1) (2026-12-31)
+
+### 🐛 Bug Fixes
+
+* match Samsung settings layout and full-screen dialog ([dc26609](https://github.com/Soupolait/morphe-patches-samsung/commit/dc266099d323aa38088f32d1308f2bb4c1db9d1f))
+
 ## [1.1.0](https://github.com/Soupolait/morphe-patches-samsung/compare/v1.0.0...v1.1.0) (2026-12-30)
 
 ### ✨ New Features
