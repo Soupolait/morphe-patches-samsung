@@ -28,6 +28,9 @@ internal enum class RuntimeKey(val methodName: String) {
     HEALTH_ANALYTICS("isHealthAnalyticsBlockingEnabled"),
     FIREBASE_ANALYTICS("isFirebaseAnalyticsBlockingEnabled"),
     OPEN_TELEMETRY("isOpenTelemetryBlockingEnabled"),
+    AI_HEALTH_DATA("isAiHealthDataBlockingEnabled"),
+    NETWORK_LOGS("isNetworkLogBlockingEnabled"),
+    PRECISE_LOCATION("isPreciseLocationBlockingEnabled"),
 }
 
 internal enum class StubReturn { ZERO, NULL, VOID }
@@ -82,6 +85,23 @@ internal fun MutableMethod.returnEarlyWhenEnabled(key: RuntimeKey, stub: String)
             "move-result t0",
             "if-eqz t0, :morphe_original",
             stub,
+            ":morphe_original",
+            "nop",
+        ).joinToString("\n"),
+    )
+}
+
+internal fun MutableMethod.throwIoWhenEnabledAt(index: Int, key: RuntimeKey) {
+    addInstructions(
+        index,
+        listOf(
+            "invoke-static {}, $RUNTIME_CLASS->${key.methodName}()Z",
+            "move-result t0",
+            "if-eqz t0, :morphe_original",
+            "new-instance t0, Ljava/io/IOException;",
+            "const-string t1, \"Blocked by Morphe privacy settings\"",
+            "invoke-direct { t0, t1 }, Ljava/io/IOException;-><init>(Ljava/lang/String;)V",
+            "throw t0",
             ":morphe_original",
             "nop",
         ).joinToString("\n"),

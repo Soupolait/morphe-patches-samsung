@@ -23,6 +23,9 @@ public final class MorpheRuntime {
     public static final String KEY_HEALTH_ANALYTICS = "block_health_analytics";
     public static final String KEY_FIREBASE_ANALYTICS = "block_firebase_analytics";
     public static final String KEY_OPEN_TELEMETRY = "block_open_telemetry";
+    public static final String KEY_AI_HEALTH_DATA = "block_ai_health_data";
+    public static final String KEY_NETWORK_LOGS = "block_network_logs";
+    public static final String KEY_PRECISE_LOCATION = "block_precise_location";
 
     private static final String PREFERENCES_NAME = "app.bigyank.morphe.preferences";
     private static final String ACCOUNT_PACKAGE = "com.osp.app.signin";
@@ -127,6 +130,18 @@ public final class MorpheRuntime {
 
     public static boolean isOpenTelemetryBlockingEnabled() {
         return isEnabled(KEY_OPEN_TELEMETRY);
+    }
+
+    public static boolean isAiHealthDataBlockingEnabled() {
+        return isEnabled(KEY_AI_HEALTH_DATA);
+    }
+
+    public static boolean isNetworkLogBlockingEnabled() {
+        return isEnabled(KEY_NETWORK_LOGS);
+    }
+
+    public static boolean isPreciseLocationBlockingEnabled() {
+        return isEnabled(KEY_PRECISE_LOCATION);
     }
 
     public static String resolveAccountString(String value) {

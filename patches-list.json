@@ -128,7 +128,7 @@
     },
     {
       "name": "Disable Samsung diagnostics",
-      "description": "Adds runtime switches for the identified Samsung Atlas, DiagMon, Health/UEP, Firebase Messaging and OpenTelemetry/BWell senders on Health 7.1.4.003. Default-on; missing or drifted anchors no-op without affecting the other patches.",
+      "description": "Adds runtime switches for identified Samsung Atlas, DiagMon, Health/UEP/Insight, Firebase, OpenTelemetry/BWell, AI/Healix, HTTP logging and precise-location paths on Health 7.1.4.003. Default-on; missing or drifted anchors no-op without affecting the other patches.",
       "default": true,
       "category": null,
       "compatiblePackages": [
