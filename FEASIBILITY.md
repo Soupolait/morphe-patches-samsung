@@ -30,7 +30,7 @@ La révision actuelle repère l'en-tête `common_tracker_general` (`0x7f14053e`,
 
 La vue utilise le layout Samsung existant `home_settings_main_item_layout`, résolu par nom, avec son `SeslRoundedLinearLayout`, son titre et ses couleurs natives. Les vues de sous-titre et de switch sont masquées. Le proxy met cette vue en cache comme les entrées Samsung, au lieu d'en créer une nouvelle à chaque appel de l'adaptateur. Un repli programmatique subsiste si le layout n'existe plus sur une autre version.
 
-La distribution peut également expliquer un ancien comportement : `patches-bundle.json` référençait encore une release amont. Tant que semantic-release n'a pas attribué et publié la prochaine version, il faut sélectionner le `.mpp` construit depuis la révision voulue plutôt que supposer que « Add to Morphe » la contient. Le bundle local de validation porte le numéro Gradle `1.2.0` et reste un artefact de branche non publié : le numéro local ne suffit donc pas à identifier l'artefact.
+La distribution peut également expliquer un ancien comportement : `patches-bundle.json` référençait encore une release amont. Tant que semantic-release n'a pas attribué et publié la prochaine version, il faut sélectionner le `.mpp` construit depuis la révision voulue plutôt que supposer que « Add to Morphe » la contient. Le bundle local de validation porte le numéro Gradle `1.3.0` et reste un artefact de branche non publié : le numéro local ne suffit donc pas à identifier l'artefact.
 
 ### Promotion de la page d'accueil — issue #6
 
@@ -157,18 +157,18 @@ Limites explicites :
 
 Les commandes ont été exécutées séquentiellement avec JDK 21, Morphe Desktop 2.9.0 et le SDK Android local :
 
-1. `python3 -m unittest discover -s scripts/tests` — **51 tests OK**.
-2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, bundle local `patches-1.2.0.mpp`, 8 patches dans `patches-list.json`.
+1. `python3 -m unittest discover -s scripts/tests` — **52 tests OK**.
+2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, bundle local `patches-1.3.0.mpp`, 8 patches dans `patches-list.json`.
 3. `scripts/preflight_fingerprints.py` sur l'APK stock — **PASS**, tous les contrôles durs OK, dont **20 ancres compte/synchronisation requises** et l'ancre de la section Général.
-4. Morphe Desktop avec `java -Xmx2g` sur l'APK stock — **8 patchs appliqués**, **90 classes modifiées**, terminé en **73,4 s avec le code 0**.
+4. Morphe Desktop avec `java -Xmx2g` sur l'APK stock — **8 patchs appliqués**, **90 classes modifiées**, terminé en **69,3 s avec le code 0**.
 5. Vérification Morphe/SDK — **11 DEX validés avec dexdump/d8**, hiérarchie inter-DEX validée, APK signé puis vérification APK SDK terminée. `apksigner verify` confirme également la **signature v2 Morphe** avec un signataire.
 6. `scripts/verify_patched.py` sur cet APK final — **PASS** : 20 ancres de synchronisation préservées, **28 appels de résolveurs d'interface**, une ligne unique en haut de Général via sa liste locale, layout Samsung natif, flags edge-to-edge et inserts des barres système, 5 passerelles de menu, Insight 6/6, Firebase 6, AI/Healix 3/3, journalisation HTTP 1, localisation 3/3 et OSM fragment=3/GoogleMap=7/direct=1/callbacks=14. Le contrôle négatif OSM sur le stock est également **PASS**.
 7. Lecture directe du DEX final — `createItem` se trouve entre l'en-tête Général et `Unités de mesure`, utilise le même registre de liste locale `v1` et le registre Activity `v7`, sans insertion directe dans `HomeSettingsMainActivity.b`. La capture OSM à l'entrée, le wrapper avant retour et les branches de snapshot sont également confirmés.
 8. Tests de régression — l'APK précédent est rejeté pour son injection globale et son ancien `Dialog` flottant ; l'APK stock est rejeté séparément par chaque nouveau contrôle Insight/Firebase/AI/HTTP/localisation et par le contrôle OSM.
 9. Diff de disassembly stock contre APK final — **vide** pour `SamsungAccountOdcConnection` et ses classes internes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter` et `SeMobileServiceBindManager$ServiceHandler`.
 
-Le bundle local `patches-1.2.0.mpp` utilisé pour ces contrôles est un artefact de branche, pas une release publiée. Il faut donc sélectionner le `.mpp` construit depuis la révision voulue, sans se fier au seul numéro local.
+Le bundle local `patches-1.3.0.mpp` utilisé pour ces contrôles est un artefact de branche, pas une release publiée. Il faut donc sélectionner le `.mpp` construit depuis la révision voulue, sans se fier au seul numéro local.
 
 Une exécution précédente avec un heap de 3 Go avait été tuée avec le code 137 pendant la dernière vérification APK, après signature. Après inspection de l'étape et de la mémoire, l'exécution finale avec 2 Go a abouti normalement ; seul cet artefact final est utilisé pour les résultats ci-dessus.
 
-Aucun test de cette révision n'a été effectué sur émulateur ou appareil physique. Le lancement de cet APK, les swipe down/up sans duplication, le style natif de la ligne Général, le sous-menu edge-to-edge sans page précédente visible ni contenu coupé par les boutons de navigation, les treize interrupteurs, les actions globales, le login réel, les achats éventuels, le basculement runtime, le blocage réseau réel des nouveaux gardes, le chargement des tuiles OSM, le rendu des parcours GPS et le basculement OSM à chaud, la sauvegarde/restauration cloud avec root mount et la synchronisation Watch restent à valider sur appareil. Aucun APK, cache, SDK ou artefact de build n'est destiné à être commité.
+Aucun retest de cette révision n'a été effectué sur émulateur ou appareil physique après le correctif OSM. Le logcat utilisateur a néanmoins identifié précisément l’exception `NullPointerException: Layout parameters cannot be null`, corrigée dans `wrapMapViewInternal` et vérifiée par lecture DEX. Le lancement de cet APK, les swipe down/up sans duplication, le style natif de la ligne Général, le sous-menu edge-to-edge sans page précédente visible ni contenu coupé par les boutons de navigation, les treize interrupteurs, les actions globales, le login réel, les achats éventuels, le basculement runtime, le blocage réseau réel des nouveaux gardes, le chargement des tuiles OSM, le rendu des parcours GPS et le basculement OSM à chaud, la sauvegarde/restauration cloud avec root mount et la synchronisation Watch restent à valider sur appareil. Aucun APK, cache, SDK ou artefact de build n'est destiné à être commité.

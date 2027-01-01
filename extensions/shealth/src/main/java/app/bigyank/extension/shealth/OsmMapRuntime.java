@@ -168,13 +168,23 @@ public final class OsmMapRuntime {
             return stockView;
         }
         FrameLayout container = new FrameLayout(stockView.getContext());
-        container.setLayoutParams(stockView.getLayoutParams());
         ViewGroup parent = (ViewGroup) stockView.getParent();
         int index = parent == null ? -1 : parent.indexOfChild(stockView);
         ViewGroup.LayoutParams stockParams = stockView.getLayoutParams();
+        if (stockParams != null) {
+            container.setLayoutParams(stockParams);
+        } else if (parent == null) {
+            container.setLayoutParams(new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         if (parent != null) {
             parent.removeView(stockView);
-            parent.addView(container, index, stockParams);
+            if (stockParams == null) {
+                parent.addView(container, index);
+            } else {
+                parent.addView(container, index, stockParams);
+            }
         }
         container.addView(stockView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
