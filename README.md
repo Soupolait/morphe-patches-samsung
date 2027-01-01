@@ -193,10 +193,10 @@ Check that the corresponding runtime switch is enabled and restart the screen. T
 
 The current development revision passed sequentially:
 
-- **51 unit tests** with `python3 -m unittest discover -s scripts/tests`;
+- **52 unit tests** with `python3 -m unittest discover -s scripts/tests`;
 - `:patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, with **8 patches** in `patches-list.json`;
 - stock-APK preflight on 7.1.4.003 — **PASS**, all hard checks OK, including **20 required account/sync anchors** and the General section anchor;
-- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 8 patches applied, **90 classes changed**, completed in **73.4 s with exit code 0**;
+- Morphe Desktop 2.9.0 with `java -Xmx2g` — all 8 patches applied, **90 classes changed**, completed in **69.3 s with exit code 0**;
 - `dexdump/d8` verification of 11 DEX files, cross-DEX hierarchy checks, signed APK verification, and direct `apksigner verify` (v2 Morphe signature, one signer);
 - `scripts/verify_patched.py` — **PASS**, including 20 preserved account/sync anchors, **28 interface resolver calls**, one settings row at the top of General through its local section list, the native Samsung row layout, edge-to-edge window flags and system-bar insets, five menu visibility gateways, Insight 6/6, Firebase 6, AI/Healix 3/3, HTTP logging 1 and precise location 3/3;
 - OpenStreetMap verification — **PASS** for fragment=3, GoogleMap=7, direct MapView=1, **14 onMapReady callbacks**, runtime strings and attach-state cleanup; the stock APK is rejected by the OSM negative control;
@@ -204,9 +204,9 @@ The current development revision passed sequentially:
 - regression checks — the previous settings APK is rejected for its global row injection and floating dialog, and the stock APK is separately rejected by every new Insight/Firebase/AI/HTTP/location privacy guard;
 - targeted stock-versus-patched disassembly diffs — **empty** for `SamsungAccountOdcConnection` and its inner classes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter`, and `SeMobileServiceBindManager$ServiceHandler`.
 
-The verified local bundle was `patches-1.2.0.mpp`; this branch artifact is **not** a published release. Select the bundle built from the intended revision rather than relying on its local version number.
+The verified local bundle was `patches-1.3.0.mpp`; this branch artifact is **not** a published release. Select the bundle built from the intended revision rather than relying on its local version number.
 
-These are **desktop/static checks only**. Device screenshots exposed the earlier row duplication and window-layout bugs, but they do not validate this corrected APK. Swipe down/up reconstruction, the native General row style, edge-to-edge layout behind the system bars, all thirteen switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, Watch synchronization, actual network blocking by the new privacy switches, and OSM tile loading/route rendering/hot switching still need device testing. No runtime network capture has been performed; see [PRIVACY.md](PRIVACY.md) and [OSM.md](OSM.md) for the exact evidence and residual coverage.
+These are **desktop/static checks only**. A user logcat identified the null-layout-params OSM failure, which is fixed in this revision but still needs an on-device retest. Device screenshots exposed the earlier row duplication and window-layout bugs, but they do not validate this corrected APK. Swipe down/up reconstruction, the native General row style, edge-to-edge layout behind the system bars, all thirteen switches and bulk actions, real Samsung Account login, cloud backup/sync using root mount, runtime switching, purchases, Watch synchronization, actual network blocking by the new privacy switches, and OSM tile loading/route rendering/hot switching still need device testing. No runtime network capture has been performed; see [PRIVACY.md](PRIVACY.md) and [OSM.md](OSM.md) for the exact evidence and residual coverage.
 
 ## Building
 

@@ -14,16 +14,16 @@ Read [FEASIBILITY.md](FEASIBILITY.md) for the root-cause study, exact coverage a
 
 The current development revision has passed, sequentially:
 
-1. `python3 -m unittest discover -s scripts/tests` — 51 tests.
-2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, local bundle `patches-1.2.0.mpp`, 8 patches in `patches-list.json`.
+1. `python3 -m unittest discover -s scripts/tests` — 52 tests.
+2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL**, local bundle `patches-1.3.0.mpp`, 8 patches in `patches-list.json`.
 3. Stock APK preflight on 7.1.4.003 — all hard checks passed, including 20 required account/sync anchors and the General section anchor.
-4. Morphe Desktop 2.9.0 with `java -Xmx2g` — all 8 patches applied, 90 classes changed, signed APK, exit code 0 in 73.4 s.
+4. Morphe Desktop 2.9.0 with `java -Xmx2g` — all 8 patches applied, 90 classes changed, signed APK, exit code 0 in 69.3 s.
 5. Morphe/SDK verification — 11 DEX files passed `dexdump/d8`, cross-DEX hierarchy checks and final APK verification; direct `apksigner verify` also passed (v2 Morphe signature, one signer).
 6. `scripts/verify_patched.py` on that APK — all identified runtime guards passed, including 20 preserved account/sync anchors, 28 interface resolver calls, one native settings row at the top of General through its local list, edge-to-edge window flags and system-bar insets, five menu gateways, Insight 6/6, Firebase 6, AI/Healix 3/3, HTTP logging 1, precise location 3/3 and OpenStreetMap fragment=3/GoogleMap=7/direct=1/callbacks=14. The stock APK is rejected by the OSM negative control.
 7. Direct DEX readback placed `createItem` between the General header and `Unités de mesure`, using local list `v1` and activity `v7`, with no direct global-list insertion. OSM readback confirmed `beginMapView` at fragment entry, `wrapMapView(View)` before the actual return, typed overlay hooks and valid snapshot branch targets.
 8. Targeted stock-versus-patched disassembly diffs were empty for `SamsungAccountOdcConnection` and its inner classes, `SamsungAccountConstants`, `RxOdcSamsungAccount`, `SyncTimeStore`, `HealthSyncAdapter`, and `SeMobileServiceBindManager$ServiceHandler`.
 
-The local `patches-1.2.0.mpp` is a branch artifact and is **not** a published release; do not identify artifacts by that local version number alone. An earlier 3 Go-heap run was killed with 137 during final APK verification; do not use that artifact or report it as the final result. This is **desktop/static verification only**. Device screenshots exposed the earlier settings bugs but do not validate this APK; do not claim swipe reconstruction, native row styling, edge-to-edge layout, switches, login, cloud sync, runtime switching, Watch sync, OSM tile loading/route rendering or actual network blocking is device-verified. See `PRIVACY.md` and `OSM.md` for the data-flow evidence and residual paths.
+The local `patches-1.3.0.mpp` is a branch artifact and is **not** a published release; do not identify artifacts by that local version number alone. An earlier 3 Go-heap run was killed with 137 during final APK verification; do not use that artifact or report it as the final result. This is **desktop/static verification only**. A user logcat identified `NullPointerException: Layout parameters cannot be null` in `wrapMapViewInternal`; the null-params fallback is fixed and read back in DEX, but still requires an on-device retest. Device screenshots exposed the earlier settings bugs but do not validate this APK; do not claim swipe reconstruction, native row styling, edge-to-edge layout, switches, login, cloud sync, runtime switching, Watch sync, OSM tile loading/route rendering or actual network blocking is device-verified. See `PRIVACY.md` and `OSM.md` for the data-flow evidence and residual paths.
 
 ## Repository layout
 

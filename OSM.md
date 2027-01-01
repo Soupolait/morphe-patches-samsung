@@ -55,18 +55,24 @@ En cas d'échec de la WebView, du document principal ou du chargement Leaflet, l
 - Les snapshots Google sont ignorés pendant OSM ; une fonctionnalité qui attend ce callback peut rester en attente.
 - Les ancres non trouvées sur une autre version sont ignorées avec un journal. Seule la version 7.1.4.003 a été analysée et vérifiée statiquement.
 
+## Correctif suite au logcat
+
+Le logcat fourni contient deux échecs identiques dans `SupportMapFragment.onCreateView` : `NullPointerException: Layout parameters cannot be null` à `OsmMapRuntime.wrapMapViewInternal`, appel de `View.setLayoutParams` avec les paramètres nuls de la vue Google. Le runtime retombait alors volontairement sur la carte stock, ce qui expliquait l'absence de remplacement OSM.
+
+Le wrapper ne transmet plus jamais ces paramètres nuls à `setLayoutParams`. Il conserve les paramètres stock non nuls, laisse le parent générer les siens lors d'un attachement et utilise un `ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)` pour une vue de fragment pas encore attachée. La régression est couverte par un test de source et la lecture du DEX final confirme le branchement avant l'appel Android.
+
 ## Vérifications effectuées
 
 Les contrôles suivants ont été exécutés séquentiellement avec JDK 21, `java -Xmx2g` et le SDK local :
 
-1. `python3 -m unittest discover -s scripts/tests` — **51 tests OK**, dont les fixtures OSM positives et négatives.
+1. `python3 -m unittest discover -s scripts/tests` — **52 tests OK**, dont les fixtures OSM positives et négatives et la régression des paramètres nuls.
 2. `./gradlew :patches:buildAndroid generatePatchesList` — **BUILD SUCCESSFUL** ; `patches-list.json` contient **8 patches**.
 3. `scripts/preflight_fingerprints.py` sur l'APK stock — **PASS**, dont les **20 ancres compte/synchronisation** et l'ancre Général.
-4. Morphe Desktop 2.9.0 avec `--verify-with-sdk` — **8 patches appliqués**, **90 classes modifiées**, **11 DEX vérifiés**, signature et vérification APK SDK terminées avec le code 0.
+4. Morphe Desktop 2.9.0 avec `--verify-with-sdk` — **8 patches appliqués**, **90 classes modifiées**, **11 DEX vérifiés**, signature et vérification APK SDK terminées avec le code 0 en **69,3 s**.
 5. `scripts/verify_patched.py` — **PASS** : anciens gardes privacy/account conservés, 13 clés runtime, fragment=3, GoogleMap=7, MapView direct=1, callbacks=14, chaînes OSM et cleanup présents. Le contrôle négatif sur l'APK stock est également **PASS** car le runtime OSM y est absent.
 6. Lecture directe du DEX — les appels fragment utilisent bien `beginMapView` à l'entrée et `wrapMapView(View)` avant le `return-object`, sans passer deux fois le même registre scratch ; les gardes de snapshot ont des cibles de branche valides.
 7. `apksigner verify --verbose` — signature **v2 true**, **1 signataire**.
 
-L'artefact local de validation est `.cache/apks/osm-final/rebuilt.apk` : **300 251 917 octets**, SHA-256 `938fde44c3d133d089fd11b7679416cc529deb22b85dca58701a96f4ada53579`. Il est ignoré par Git et ne doit pas être commité. Les diffs de disassembly des classes compte/synchronisation listées dans `FEASIBILITY.md` sont vides entre le stock et cet artefact.
+L'artefact local de validation est `.cache/apks/osm-layout-fix/rebuilt.apk` : **300 251 917 octets**, SHA-256 `483a8aa2ea01fcf7d867fbf035a77bc3ba29a1fcbfc59a248e57cf1e1f0b9161`. Il est ignoré par Git et ne doit pas être commité. Les diffs de disassembly des classes compte/synchronisation listées dans `FEASIBILITY.md` sont vides entre le stock et cet artefact.
 
-Ces résultats sont **desktop/statiques uniquement**. Aucun test sur appareil ou émulateur, aucun chargement réel de tuiles, aucun test réseau et aucune validation du basculement à chaud ou du rendu des parcours n'ont été effectués. Il ne faut donc pas présenter cet APK comme validé sur téléphone.
+Ces résultats sont **desktop/statiques uniquement**. Le logcat utilisateur a permis d’identifier et de corriger l’exception de paramètres nuls, mais **aucun retest sur appareil ou émulateur n’a été effectué après ce correctif**. Aucun chargement réel de tuiles, test réseau ou validation du basculement à chaud et du rendu des parcours n’a été réalisé dans le sandbox. Il ne faut donc pas présenter cet APK comme validé sur téléphone.

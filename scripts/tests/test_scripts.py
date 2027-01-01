@@ -1116,6 +1116,15 @@ class OpenStreetMapChecks(unittest.TestCase):
         self.assertIn("beginMapView", patch)
         self.assertIn("wrapMapView(Landroid/view/View;)", patch)
 
+    def test_null_stock_layout_params_have_a_nonnull_fallback(self):
+        runtime = (SCRIPTS.parent / "extensions/shealth/src/main/java/app/bigyank/extension/shealth/OsmMapRuntime.java").read_text(encoding="utf-8")
+        self.assertNotIn("container.setLayoutParams(stockView.getLayoutParams())", runtime)
+        self.assertIn("if (stockParams != null) {", runtime)
+        self.assertIn("} else if (parent == null) {", runtime)
+        self.assertIn("new ViewGroup.LayoutParams(", runtime)
+        self.assertIn("parent.addView(container, index);", runtime)
+        self.assertIn("parent.addView(container, index, stockParams);", runtime)
+
     def test_verifier_accepts_complete_hooks(self):
         ok, detail = osm_verdict(osm_fake_index())
         self.assertTrue(ok, detail)
